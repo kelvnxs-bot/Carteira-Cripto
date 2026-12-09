@@ -1,0 +1,10 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('api', {
+  call: (method, ...args) => ipcRenderer.invoke('wallet', method, args),
+  receive: (net) => ipcRenderer.invoke('receive', net),
+  copy: (text) => ipcRenderer.invoke('copy', text),
+  open: (url) => ipcRenderer.invoke('open', url),
+  openEtherscanKeys: () => ipcRenderer.invoke('openEtherscanKeys'),
+  platform: process.platform,
+});
