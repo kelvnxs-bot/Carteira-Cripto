@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node test/test.js",
-    "dist:mac": "electron-builder --mac --publish never",
+    "dist:mac": "electron-builder --mac dmg --arm64 --publish never && electron-builder --mac dmg --x64 --publish never",
     "dist:win": "electron-builder --win --publish never"
   },
   "dependencies": {
@@ -43,11 +43,7 @@
     "mac": {
       "target": [
         {
-          "target": "dmg",
-          "arch": [
-            "arm64",
-            "x64"
-          ]
+          "target": "dmg"
         }
       ],
       "category": "public.app-category.finance",
