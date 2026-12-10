@@ -4,7 +4,7 @@ const NETS = [['bitcoin', 'Bitcoin'], ['bsc', 'BSC'], ['ethereum', 'Ethereum'], 
 const NETN = Object.fromEntries(NETS);
 const IC = { BTC: 'ti-currency-bitcoin', BTCB: 'ti-currency-bitcoin', ETH: 'ti-currency-ethereum', BNB: 'ti-hexagon', POL: 'ti-polygon', USDT: 'ti-coin', USDC: 'ti-coin' };
 const NAV = [['home', 'ti-home', 'Início'], ['send', 'ti-arrow-up-right', 'Enviar'], ['recv', 'ti-arrow-down-left', 'Receber'],
-  ['swap', 'ti-arrows-exchange', 'Trocar'], ['hist', 'ti-history', 'Histórico'], ['cfg', 'ti-settings', 'Ajustes']];
+  ['swap', 'ti-arrows-exchange', 'Trocar'], ['dca', 'ti-repeat', 'Robô'], ['hist', 'ti-history', 'Histórico'], ['cfg', 'ti-settings', 'Ajustes']];
 const blankSend = () => ({ i: -1, to: '', amt: '', max: false, speed: 1, busy: false, err: '' });
 const blankSwap = () => ({ from: null, to: null, amt: '', max: false, routes: null, routesBusy: false, route: null, showAll: false, busy: false, err: '' });
 
@@ -307,6 +307,150 @@ function cfgView() {
   <div class="card gl"><div class="kv"><span>Versão ${esc(S.version)}</span><button class="btn" data-act="upd-check">Procurar atualização</button></div><div class="sm mut" id="updmsg"></div></div>`;
 }
 
+// ---------- Robô DCA ----------
+const EVERY_LBL = { 15: '15 min', 60: '1 h', 240: '4 h', 1440: '1 dia' };
+const DCA_NETS = { BTC: ['bitcoin'], ETH: ['arbitrum', 'base', 'ethereum'], BNB: ['bsc'], USDT: ['bsc', 'arbitrum', 'polygon', 'ethereum'] };
+const brlN = (n) => 'R$ ' + Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const inMins = (t) => { const m = Math.max(0, Math.round((t - Date.now()) / 60000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+
+function dcaSetup() {
+  const d = S.dca;
+  return `<h2>Robô DCA</h2>
+  <div class="card gl"><div style="font-weight:500;margin-bottom:6px">1. Crie uma chave de API na Binance</div>
+    <p class="sm mut" style="margin:0 0 8px">Na Binance: Perfil → Gerenciamento de API → Criar API (tipo "gerada pelo sistema"). Na hora de editar as permissões, marque:</p>
+    <div class="kv"><span><i class="ti ti-check"></i> Ativar leitura</span><span class="sm mut">já vem marcado</span></div>
+    <div class="kv"><span><i class="ti ti-check"></i> Ativar trading Spot e Margem</span><span class="sm mut">para comprar</span></div>
+    <div class="kv"><span><i class="ti ti-check"></i> Ativar saques</span><span class="sm mut">para mandar à carteira</span></div>
+    <div class="kv"><span><i class="ti ti-lock"></i> Restringir a IPs confiáveis</span><span class="v mono sm">${d.ip ? esc(d.ip) + ` <button class="btn" style="height:24px;padding:0 6px" data-act="copy" data-text="${esc(d.ip)}" aria-label="Copiar IP"><i class="ti ti-copy"></i></button>` : '…'}</span></div>
+    <p class="sm mut" style="margin:8px 0">Deixe desmarcado: futuros, margem, transferências universais. Assim, mesmo que a chave vaze, ninguém consegue tirar dinheiro para outro lugar.</p>
+    <button class="btn" data-act="bn-open" data-w="api"><i class="ti ti-external-link"></i>Abrir Binance</button></div>
+  <div class="card gl"><div style="font-weight:500;margin-bottom:6px">2. Cole a chave aqui</div>
+    <div class="f"><label for="bkey">API Key</label><input class="in mono" id="bkey" autocomplete="off" spellcheck="false"></div>
+    <div class="f"><label for="bsec">Secret Key</label><input class="in mono" id="bsec" type="password" autocomplete="off" spellcheck="false"></div>
+    <p class="sm mut">A chave fica no Chaveiro do sistema, separada das suas frases de recuperação.</p>
+    <div class="err" id="err">${esc(d.err || '')}</div>
+    <button class="btn pri" data-act="bn-save" style="width:100%;height:38px" ${d.busy ? 'disabled' : ''}>${d.busy ? '<i class="ti ti-loader-2 spin"></i>Testando…' : 'Testar e salvar'}</button></div>`;
+}
+
+function dcaDestOptions(asset) {
+  const opts = [];
+  for (const dst of S.dca.dests || []) {
+    for (const net of DCA_NETS[asset] || []) {
+      const addr = net === 'bitcoin' ? dst.btc : dst.evm;
+      if (!addr) continue;
+      const m = S.dca.st?.markets?.[asset]?.nets?.find((x) => x.net === net);
+      if (S.dca.st?.markets?.[asset] && !m) continue;
+      opts.push({ key: `${dst.acct}|${net}`, acct: dst.acct, net, addr, label: `${dst.name} · ${NETN[net]}${m && price(asset) ? ` (taxa ~${brlN(m.fee * price(asset))})` : ''}` });
+    }
+  }
+  return opts;
+}
+
+function dcaForm() {
+  if (!S.dca.form) S.dca.form = { ...S.dca.st.cfg, more: false };
+  const st = S.dca.st, f = S.dca.form;
+  const mk = st.markets || {};
+  const assets = ['BTC', 'ETH', 'BNB', 'USDT'].filter((a) => !mk[a] || !mk[a].error);
+  const opts = dcaDestOptions(f.asset);
+  if (!opts.some((o) => o.key === `${f.destAcct}|${f.destNet}`) && opts[0]) { f.destAcct = opts[0].acct; f.destNet = opts[0].net; }
+  const dest = opts.find((o) => o.key === `${f.destAcct}|${f.destNet}`);
+  const min = mk[f.asset]?.minNotional;
+  return `<div style="display:flex;align-items:center"><h2>Ajustar robô</h2>${st.cfg.destAddress ? '<button class="btn sp" data-act="dca-cancel">Voltar</button>' : ''}</div>
+  <div class="card gl" style="padding:4px 16px">
+    <div class="kv"><span class="mut">Comprar</span><select class="in" id="d_asset" style="width:140px;height:32px">${assets.map((a) => `<option ${a === f.asset ? 'selected' : ''}>${a}</option>`).join('')}</select></div>
+    <div class="kv"><span class="mut">Valor por compra</span><span style="display:flex;align-items:center;gap:6px">R$ <input class="in" id="d_amount" inputmode="decimal" value="${esc(String(f.amount).replace('.', ','))}" style="width:90px;height:32px;text-align:right"></span></div>
+    ${min ? `<div class="sm mut" style="margin:-4px 0 4px;text-align:right">mínimo da Binance: ${brlN(min)}</div>` : ''}
+    <div class="kv"><span class="mut">A cada</span><span class="seg" style="grid-template-columns:repeat(4,auto);gap:4px">${[15, 60, 240, 1440].map((m) => `<button data-act="d-every" data-m="${m}" class="${f.every === m ? 'on' : ''}" style="padding:4px 8px">${EVERY_LBL[m]}</button>`).join('')}</span></div>
+    <div class="kv"><span class="mut">Mandar para</span><select class="in" id="d_dest" style="max-width:260px;height:32px">${opts.map((o) => `<option value="${esc(o.key)}" ${dest && o.key === dest.key ? 'selected' : ''}>${esc(o.label)}</option>`).join('') || '<option>Nenhuma carteira com essa rede</option>'}</select></div>
+    <div class="kv"><span class="mut">Sacar quando juntar</span><span style="display:flex;align-items:center;gap:6px">R$ <input class="in" id="d_wat" inputmode="decimal" value="${esc(String(f.withdrawAt).replace('.', ','))}" style="width:90px;height:32px;text-align:right"></span></div>
+    <div class="kv click" data-act="d-more" style="cursor:pointer"><span class="mut">Mais opções</span><i class="ti ti-chevron-${f.more ? 'up' : 'down'} mut"></i></div>
+    ${f.more ? `
+    <div class="kv"><span>Comprar mais na queda<br><span class="sm mut">se cair em 24 h, multiplica a compra</span></span><span style="display:flex;align-items:center;gap:4px" class="sm">caiu <input class="in" id="d_dip" value="${f.dipPct}" style="width:48px;height:30px;text-align:right">% → ×<input class="in" id="d_mult" value="${f.dipMult}" style="width:44px;height:30px;text-align:right"></span></div>
+    <div class="kv"><span>Pausar se o preço passar de<br><span class="sm mut">0 = sem teto</span></span><span style="display:flex;align-items:center;gap:6px">R$ <input class="in" id="d_max" inputmode="decimal" value="${f.maxPrice || 0}" style="width:110px;height:32px;text-align:right"></span></div>
+    <div class="kv"><span>Limite por mês<br><span class="sm mut">0 = sem limite</span></span><span style="display:flex;align-items:center;gap:6px">R$ <input class="in" id="d_cap" inputmode="decimal" value="${f.monthlyCap || 0}" style="width:90px;height:32px;text-align:right"></span></div>
+    <div class="kv"><span>Abrir junto com o computador<br><span class="sm mut">o robô volta sozinho depois de reiniciar</span></span><button class="sw ${f.launchAtLogin ? 'on' : ''}" data-act="d-login" role="switch" aria-checked="${!!f.launchAtLogin}" aria-label="Abrir junto com o computador"></button></div>
+    <div class="kv"><span>Chave da API</span><span style="display:flex;gap:6px"><button class="btn" data-act="bn-test">Testar</button><button class="btn danger" data-act="bn-clear">Remover</button></span></div>` : ''}
+  </div>
+  ${dest ? `<div class="card gl"><div class="sm mut" style="margin-bottom:6px">Coloque este endereço na lista de endereços liberados da Binance (rede ${esc(NETN[dest.net])}):</div>
+    <div class="addr mono">${esc(dest.addr)}</div>
+    <div style="display:flex;gap:6px;margin-top:8px"><button class="btn" data-act="copy" data-text="${esc(dest.addr)}"><i class="ti ti-copy"></i>Copiar</button><button class="btn" data-act="bn-open" data-w="whitelist"><i class="ti ti-external-link"></i>Lista de endereços</button></div></div>` : ''}
+  <div class="err" id="err">${esc(S.dca.err || '')}</div>
+  <button class="btn pri" data-act="dca-save" style="width:100%;height:38px" ${S.dca.busy ? 'disabled' : ''}>${S.dca.busy ? '<i class="ti ti-loader-2 spin"></i>' : 'Salvar'}</button>`;
+}
+
+function dcaPanel() {
+  const st = S.dca.st, c = st.cfg, T = st.totals;
+  const dec = c.asset === 'BTC' ? 8 : c.asset === 'USDT' ? 2 : 6;
+  const q = (x) => Number(x || 0).toLocaleString('pt-BR', { maximumFractionDigits: dec });
+  const now = T.qty * (T.price || 0);
+  const gain = T.invested ? (now / T.invested - 1) * 100 : 0;
+  const pill = st.running ? (st.lastError ? ['Atenção', 'var(--warn)', '232,176,74'] : ['Rodando', 'var(--up)', '95,208,143']) : ['Pausado', 'var(--mut)', '139,139,144'];
+  const dest = (S.dca.dests || []).find((d) => d.acct === c.destAcct);
+  const row = (x) => {
+    const when = new Date(x.t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    if (x.type === 'buy') return `<div class="kv"><span>${when} · ${brlN(x.quote)} ${x.dip ? '<span class="warn sm">queda</span>' : ''}</span><span class="v">${q(x.qty)} ${esc(x.asset)}</span></div>`;
+    if (x.type === 'withdraw') return `<div class="kv"><span>${when} · Saque para a carteira ${x.status === 'pending' ? '<span class="warn sm">enviando</span>' : x.status === 'failed' ? '<span class="sm" style="color:var(--down)">recusado</span>' : ''}</span><span class="v" style="color:var(--up)">${q(x.qty)} ${esc(x.asset)}</span></div>`;
+    return `<div class="kv"><span class="${x.type === 'error' ? '' : 'mut'}">${when} · ${esc(x.msg)}</span><span class="v"><i class="ti ${x.type === 'error' ? 'ti-alert-triangle warn' : 'ti-player-skip-forward mut'}"></i></span></div>`;
+  };
+  return `<div style="display:flex;align-items:center;margin-bottom:12px"><h2 style="margin:0">Robô DCA</h2><span class="sp sm" style="padding:2px 10px;border-radius:20px;background:rgba(${pill[2]},.14);color:${pill[1]}">● ${pill[0]}</span></div>
+  <section class="hero gl">
+    <div style="display:flex;justify-content:space-between" class="sm mut"><span>${brlN(c.amount)} em ${esc(c.asset)} a cada ${EVERY_LBL[c.every]}</span><span>${st.running ? 'Próxima em ' + inMins(st.nextRun) : 'Pausado'}</span></div>
+    <div class="tot">${hide(q(T.qty) + ' ' + esc(c.asset))}</div>
+    <div class="sm" style="color:${gain >= 0 ? 'var(--up)' : 'var(--down)'}">${T.invested ? (gain >= 0 ? '+' : '') + gain.toFixed(1).replace('.', ',') + '% sobre o investido' : 'Nenhuma compra ainda'}</div>
+    <div class="mini">
+      <div class="mc" style="background:rgba(var(--btc),.08);border:1px solid rgba(var(--btc),.18)"><div class="sm mut">Investido</div><div style="font-weight:600">${hide(brlN(T.invested))}</div><div class="sm mut">${T.buys} compras · mês ${brlN(T.monthSpent)}</div></div>
+      <div class="mc" style="background:rgba(var(--evm),.08);border:1px solid rgba(var(--evm),.18)"><div class="sm mut">Preço médio</div><div style="font-weight:600">${T.avg ? brlN(T.avg) : '—'}</div><div class="sm mut">hoje ${T.price ? brlN(T.price) : '—'}</div></div>
+      <div class="mc" style="background:rgba(var(--hw),.08);border:1px solid rgba(var(--hw),.18)"><div class="sm mut">Na sua carteira</div><div style="font-weight:600">${hide(q(T.withdrawn))}</div><div class="sm mut">${T.withdrawals} saques · ${esc(dest?.name || '')}</div></div>
+      <div class="mc" style="background:var(--glass2);border:1px solid var(--line)"><div class="sm mut">Na Binance</div><div style="font-weight:600">${T.assetBal == null ? '—' : hide(q(T.assetBal))}</div><div class="sm mut">${c.withdrawAt ? 'saque ao chegar ' + brlN(c.withdrawAt) : 'saque manual'}</div></div>
+    </div>
+    <div class="acts">
+      <button class="btn" data-act="dca-toggle"><i class="ti ${st.running ? 'ti-player-pause' : 'ti-player-play'}"></i>${st.running ? 'Pausar' : 'Ligar'}</button>
+      <button class="btn" data-act="dca-wd" ${S.dca.busy ? 'disabled' : ''}><i class="ti ti-arrow-down-left"></i>Sacar agora</button>
+      <button class="btn" data-act="dca-edit"><i class="ti ti-adjustments"></i>Ajustar</button>
+    </div>
+  </section>
+  <p class="sm mut" style="display:flex;align-items:center;gap:8px;margin:10px 2px"><i class="ti ti-wallet"></i>Saldo em reais na Binance: ${T.brl == null ? '…' : hide(brlN(T.brl))}${T.brlLastsHours != null && T.brl != null ? ` · dura ~${T.brlLastsHours >= 48 ? Math.floor(T.brlLastsHours / 24) + ' dias' : Math.floor(T.brlLastsHours) + ' h'}` : ''}
+    <a href="#" class="sp" data-act="bn-open" data-w="deposit" style="color:inherit">Depositar via PIX</a></p>
+  ${st.lastError ? `<p class="warn"><i class="ti ti-alert-triangle"></i> ${esc(st.lastError.msg)}</p>` : ''}
+  <div class="err" id="err">${esc(S.dca.err || '')}</div>
+  <div class="card gl" style="padding:6px 16px"><div class="sm mut" style="padding:6px 0">Atividade</div>${st.recent.length ? st.recent.slice(0, 15).map(row).join('') : '<p class="sm mut">Assim que ligar, as compras aparecem aqui.</p>'}</div>`;
+}
+
+function dcaView() {
+  const d = S.dca;
+  if (!d || !d.st) return `<h2>Robô DCA</h2><p class="mut"><i class="ti ti-loader-2 spin"></i></p>`;
+  if (!d.st.hasKeys) return dcaSetup();
+  if (d.editing || !d.st.cfg.destAddress) return dcaForm();
+  return dcaPanel();
+}
+
+async function loadDca(full) {
+  S.dca ||= { st: null };
+  const r = await api.dca('status');
+  if (r.ok) S.dca.st = r.data;
+  if (!S.dca.st?.hasKeys && !S.dca.ip) api.publicIp().then((x) => { S.dca.ip = x.data; soft(); });
+  if (full && S.dca.st?.hasKeys) {
+    api.dca('destinations').then((x) => { if (x.ok) { S.dca.dests = x.data; soft(); } });
+    if (!S.dca.st.markets) api.dca('markets').then(async () => { const s2 = await api.dca('status'); if (s2.ok) S.dca.st = s2.data; soft(); });
+    api.dca('balances').then(async () => { const s2 = await api.dca('status'); if (s2.ok) S.dca.st = s2.data; soft(); });
+  }
+  soft();
+}
+
+function dcaStartEdit() {
+  const c = S.dca.st.cfg;
+  S.dca.form = { ...c, more: false };
+  S.dca.editing = true; S.dca.err = '';
+}
+
+function dcaReadForm() {
+  const f = S.dca.form, num = (id) => Number(String($(id)?.value ?? '').replace(/\./g, '').replace(',', '.'));
+  f.amount = num('d_amount'); f.withdrawAt = num('d_wat');
+  if ($('d_dip')) { f.dipPct = num('d_dip'); f.dipMult = num('d_mult'); f.maxPrice = num('d_max'); f.monthlyCap = num('d_cap'); }
+  const opt = dcaDestOptions(f.asset).find((o) => o.key === ($('d_dest')?.value || ''));
+  if (opt) { f.destAcct = opt.acct; f.destNet = opt.net; f.destAddress = opt.addr; }
+}
+
 // ---------- Janelinhas ----------
 function pwDlg(title, body, act, extra = '', id = '') {
   return `<div class="ov"><div class="dlg gl"><h2>${title}</h2>${body}
@@ -397,7 +541,7 @@ function draw() {
   let h = '';
   if (S.screen === 'onb') h = onb();
   else if (S.screen === 'unlock') h = unlockView();
-  else if (S.screen === 'app') h = shell(({ home, send: sendView, recv: recvView, swap: swapView, hist: histView, cfg: cfgView })[S.v]()) + (S.add ? addDlg() : S.ov);
+  else if (S.screen === 'app') h = shell(({ home, send: sendView, recv: recvView, swap: swapView, dca: dcaView, hist: histView, cfg: cfgView })[S.v]()) + (S.add ? addDlg() : S.ov);
   $('root').innerHTML = h;
   if (keep && $(keep) && !S.ov && !S.add) { $(keep).focus(); try { if (selStart != null) $(keep).setSelectionRange(selStart, selStart); } catch {} }
   if (S.screen === 'unlock' && $('upw')) $('upw').focus();
@@ -455,6 +599,7 @@ function go(v) {
   if (v === 'hist' && !S.hist) loadHist();
   if (v === 'recv') { S.recvNet ||= recvNets()[0]?.[0]; loadRecv(); }
   if (v === 'swap') loadSwap();
+  if (v === 'dca') { if (S.dca) S.dca.editing = false; loadDca(true); }
   if (v === 'cfg') call('listTokens').then((t) => { S.tokens = t; soft(); });
   draw(); scrollTo(0, 0);
 }
@@ -630,6 +775,47 @@ const actions = {
     } catch (e) { S.busy = false; S.ov = swapDlg(S.squote); draw(); showErr('err2', e.message); }
   },
   'swap-done': () => { S.ov = ''; S.hist = null; loadSwap(); draw(); setTimeout(refresh, 5000); },
+  'bn-open': (el) => api.openBinance(el.dataset.w),
+  'bn-save': async () => {
+    const key = $('bkey').value, sec = $('bsec').value;
+    S.dca.busy = true; S.dca.err = ''; draw();
+    const r = await api.dca('saveKeys', key, sec);
+    S.dca.busy = false;
+    if (!r.ok) { S.dca.err = r.error; return draw(); }
+    await loadDca(true); dcaStartEdit(); draw();
+  },
+  'bn-test': async () => {
+    const r = await api.dca('markets');
+    S.dca.err = r.ok ? 'Chave funcionando.' : r.error; draw();
+  },
+  'bn-clear': async () => { await api.dca('clearKeys'); S.dca.editing = false; await loadDca(false); },
+  'd-every': (el) => { dcaReadForm(); S.dca.form.every = +el.dataset.m; draw(); },
+  'd-more': () => { dcaReadForm(); S.dca.form.more = !S.dca.form.more; draw(); },
+  'd-login': () => { dcaReadForm(); S.dca.form.launchAtLogin = !S.dca.form.launchAtLogin; draw(); },
+  'dca-edit': () => { dcaStartEdit(); draw(); },
+  'dca-cancel': () => { S.dca.editing = false; S.dca.err = ''; draw(); },
+  'dca-save': async () => {
+    dcaReadForm();
+    const f = S.dca.form;
+    const { more, ...cfg } = f;
+    S.dca.busy = true; S.dca.err = ''; draw();
+    const r = await api.dca('setConfig', cfg);
+    S.dca.busy = false;
+    if (!r.ok) { S.dca.err = r.error; return draw(); }
+    S.dca.st = r.data; S.dca.editing = false; draw();
+  },
+  'dca-toggle': async () => {
+    const r = await api.dca('setEnabled', !S.dca.st.running);
+    if (!r.ok) S.dca.err = r.error; else { S.dca.err = ''; S.dca.st = r.data; }
+    draw(); setTimeout(() => loadDca(false), 3000);
+  },
+  'dca-wd': async () => {
+    S.dca.busy = true; S.dca.err = ''; draw();
+    const r = await api.dca('withdrawNow');
+    S.dca.busy = false;
+    S.dca.err = r.ok ? (r.data ? '' : 'Nada para sacar ainda.') : r.error;
+    await loadDca(true);
+  },
   close: () => { if (S.add?.step === 'vanityRun') api.vanityStop(); S.ov = ''; S.add = null; S.busy = false; draw(); },
   copy: async (el) => { await api.copy(el.dataset.text); const old = el.innerHTML; el.innerHTML = '<i class="ti ti-check"></i>' + (old.includes('Copiar') ? 'Copiado' : ''); setTimeout(() => { if (el.isConnected) el.innerHTML = old; }, 1500); },
   open: (el) => api.open(el.dataset.url),
@@ -709,6 +895,8 @@ document.addEventListener('change', (e) => {
   const id = e.target.id;
   if (id === 'as') { S.send.i = +e.target.value; S.send.amt = ''; S.send.max = false; S.send.err = ''; draw(); }
   if (id === 'lockMin') setPref({ lockMin: +e.target.value });
+  if (id === 'd_asset') { dcaReadForm(); S.dca.form.asset = e.target.value; S.dca.form.destAcct = null; draw(); }
+  if (id === 'd_dest') { dcaReadForm(); draw(); }
   if (id === 'sfrom' || id === 'sto') {
     const s = S.swap;
     const v = e.target.value;
@@ -732,6 +920,7 @@ setInterval(() => {
   if (S.screen !== 'app' || S.busy) return;
   if (Date.now() - lastAct > (S.st.prefs.lockMin || 5) * 60000) return toLock();
   if (S.v === 'home' && Date.now() - (S.lastRefresh || 0) > 90000) refresh();
+  if (S.v === 'dca' && S.dca?.st?.hasKeys && !S.dca.editing) loadDca(false);
   if (S.v === 'swap' && (S.swaps || []).some((x) => x.status === 'pending') && Date.now() - (S.lastSwapPoll || 0) > 30000) { S.lastSwapPoll = Date.now(); loadSwap(); }
 }, 15000);
 

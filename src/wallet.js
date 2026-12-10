@@ -721,6 +721,13 @@ class Wallet {
 
   listTokens() { return this.cfg.tokens; }
 
+  // Endereços que podem receber saques do robô DCA (todas as carteiras, inclusive só de visualização)
+  dcaDestinations() {
+    this._unlocked();
+    return [...this.accts.values()].map((c) => ({ acct: c.id, name: c.name, type: c.type, evm: c.evmAddress || null,
+      btc: c.btcAddr || (c.btcAcct ? btcAddressOf(c.btcAcct, 0, Math.max(0, this._bstate(c.id).lastUsed[0] + 1)) : null) }));
+  }
+
 }
 
 require('./swap').install(Wallet, { err, getJSON, fmtUnits, parseAmt, ERC20, ROUTER, NET });

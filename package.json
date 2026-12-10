@@ -9,7 +9,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/test.js",
+    "test": "node test/test.js && node test/dca.test.js",
     "dist:mac": "electron-builder --mac dmg --arm64 --publish never && electron-builder --mac dmg --x64 --publish never",
     "dist:win": "electron-builder --win --publish never"
   },
