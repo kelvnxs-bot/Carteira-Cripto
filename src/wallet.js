@@ -305,7 +305,7 @@ class Wallet {
   }
 
   setPrefs(p) {
-    for (const k of ['lockMin', 'theme', 'hide', 'etherscanKey']) if (k in p) this.cfg.prefs[k] = p[k];
+    for (const k of ['lockMin', 'theme', 'hide', 'etherscanKey', 'nearKey']) if (k in p) this.cfg.prefs[k] = p[k];
     this._save();
     return this.cfg.prefs;
   }
@@ -662,7 +662,7 @@ class Wallet {
     }
     this._save();
     const explorer = p.net === 'bitcoin' ? BTC.explorer : EVM[p.net].explorer;
-    return { hash, url: `${explorer}/tx/${hash}`, track: p.swap ? `${THOR.tracker}/${hash.replace(/^0x/, '')}` : null };
+    return { hash, url: `${explorer}/tx/${hash}`, track: p.swap ? this._swapTrack({ ...p.swap, hash }) : null };
   }
 
   async evmHistory(key, ctx = this._ctx()) {
@@ -721,171 +721,8 @@ class Wallet {
 
   listTokens() { return this.cfg.tokens; }
 
-  // ---------- Troca (THORChain) ----------
-  async _thor(p) {
-    let last;
-    for (const base of THOR.apis) {
-      try { return await getJSON(base + p); } catch (e) { last = e; if (e.status >= 400 && e.status < 500 && e.status !== 429) break; }
-    }
-    throw last;
-  }
-
-  async swapAssets() {
-    this._ctx();
-    if (Date.now() - this.pools.t > 10 * 60 * 1000 || !this.pools.list.length) {
-      const pools = await this._thor('/thorchain/pools');
-      this.pools = { t: Date.now(), list: pools.filter((p) => p.status === 'Available').map((p) => p.asset) };
-    }
-    const out = [];
-    for (const asset of this.pools.list) {
-      const dot = asset.indexOf('.');
-      const net = THOR.chains[asset.slice(0, dot)];
-      if (!net) continue;
-      const [sym, contract] = asset.slice(dot + 1).split('-');
-      if (net === 'bitcoin') { if (sym === 'BTC') out.push({ asset, net, netName: 'Bitcoin', sym: 'BTC', token: null, decimals: 8 }); continue; }
-      const n = EVM[net];
-      if (!contract) { if (sym === n.native) out.push({ asset, net, netName: n.name, sym, token: null, decimals: 18 }); continue; }
-      const t = this.tokensOf(net).find((x) => x.address.toLowerCase() === contract.toLowerCase());
-      if (t) out.push({ asset, net, netName: n.name, sym: t.symbol, token: t.address, decimals: t.decimals });
-    }
-    const order = ['bitcoin', 'bsc', 'ethereum', 'base'];
-    return out.sort((a, b) => order.indexOf(a.net) - order.indexOf(b.net) || (a.token ? 1 : 0) - (b.token ? 1 : 0));
-  }
-
-  _thorErr(e) {
-    const msg = String(e.body?.message || e.body?.error || (typeof e.body === 'string' ? e.body : '') || e.message || '');
-    if (/not enough asset to pay for fees|less than|dust|min/i.test(msg)) return err('Valor muito baixo para cobrir as taxas da troca. Tente um valor maior.');
-    if (/halt|paused/i.test(msg)) return err('As trocas nessa rede estão pausadas no THORChain agora. Tente mais tarde.');
-    if (/pool/i.test(msg)) return err('Esse par não está disponível para troca no momento.');
-    return err('Não consegui cotar a troca agora. ' + msg.slice(0, 120));
-  }
-
-  // Cotação rápida só para mostrar "você recebe" enquanto a pessoa digita (não monta transação)
-  async swapEstimate({ from, to, amount }) {
-    const ctx = this._ctx();
-    const assets = await this.swapAssets();
-    const A = assets.find((a) => a.asset === from), B = assets.find((a) => a.asset === to);
-    if (!A || !B || A.asset === B.asset) return null;
-    const d = BigInt(A.decimals);
-    const u = parseAmt(amount, A.decimals);
-    const in1e8 = d >= 8n ? u / 10n ** (d - 8n) : u * 10n ** (8n - d);
-    if (in1e8 <= 0n) return null;
-    const dest = B.net === 'bitcoin' ? this.btcReceiveAddress(ctx) : ctx.evmAddress;
-    let q;
-    try {
-      q = await this._thor(`/thorchain/quote/swap?from_asset=${encodeURIComponent(A.asset)}&to_asset=${encodeURIComponent(B.asset)}&amount=${in1e8}` +
-        (dest ? `&destination=${encodeURIComponent(dest)}` : '') + `&streaming_interval=1&streaming_quantity=0&liquidity_tolerance_bps=${THOR.toleranceBps}`);
-    } catch (e) { return { error: this._thorErr(e).message }; }
-    if (q.error) return { error: this._thorErr({ body: q }).message };
-    const min = q.recommended_min_amount_in ? BigInt(q.recommended_min_amount_in) : 0n;
-    return { expectedOut: fmtUnits(BigInt(q.expected_amount_out || 0), 8), swapFee: fmtUnits(BigInt(q.fees?.total || 0), 8),
-      seconds: Number(q.total_swap_seconds || 0), min: min ? fmtUnits(min, 8) : null, belowMin: min > in1e8 };
-  }
-
-  async swapQuote({ from, to, amount, max, speed }) {
-    const ctx = this._signer();
-    const assets = await this.swapAssets();
-    const A = assets.find((a) => a.asset === from), B = assets.find((a) => a.asset === to);
-    if (!A || !B) throw err('Par de troca indisponível.');
-    if (A.asset === B.asset) throw err('Escolha ativos diferentes.');
-    const dest = B.net === 'bitcoin' ? this.btcReceiveAddress(ctx) : ctx.evmAddress;
-
-    let inUnits;
-    if (max) {
-      if (A.net === 'bitcoin') inUnits = BigInt((this.btcCache[ctx.id] || await this.btcScan(ctx)).sats) - 5000n; // reserva p/ taxa
-      else {
-        const bal = await this._rpc(A.net, (p) => (A.token ? new ethers.Contract(A.token, ERC20, p).balanceOf(ctx.evmAddress) : p.getBalance(ctx.evmAddress)));
-        inUnits = A.token ? bal : bal - ethers.parseUnits(THOR.gasReserve[A.net] || '0.001', 18);
-      }
-    } else inUnits = parseAmt(amount, A.decimals);
-    if (inUnits <= 0n) throw err('Saldo insuficiente para trocar e pagar a taxa.');
-    const d = BigInt(A.decimals);
-    const in1e8 = d >= 8n ? inUnits / 10n ** (d - 8n) : inUnits * 10n ** (8n - d);
-    if (d > 8n) inUnits = in1e8 * 10n ** (d - 8n); // descarta casas que o THORChain não usa
-
-    let q;
-    try {
-      q = await this._thor(`/thorchain/quote/swap?from_asset=${encodeURIComponent(A.asset)}&to_asset=${encodeURIComponent(B.asset)}&amount=${in1e8}` +
-        `&destination=${encodeURIComponent(dest)}&streaming_interval=1&streaming_quantity=0&liquidity_tolerance_bps=${THOR.toleranceBps}`);
-    } catch (e) { throw this._thorErr(e); }
-    if (q.error) throw this._thorErr({ body: q });
-    if (q.recommended_min_amount_in && BigInt(q.recommended_min_amount_in) > in1e8) {
-      throw err(`Valor mínimo para essa troca: ~${fmtUnits(BigInt(q.recommended_min_amount_in), 8)} ${A.sym}.`);
-    }
-    if (!q.memo || !q.inbound_address) throw err('Cotação incompleta do THORChain. Tente de novo.');
-    const swapInfo = { from: A.asset, to: B.asset, fromSym: A.sym, toSym: B.sym, fromNet: A.netName, toNet: B.netName,
-      amountIn: fmtUnits(inUnits, A.decimals), expectedOut: fmtUnits(BigInt(q.expected_amount_out), 8), dest };
-
-    const id = crypto.randomUUID();
-    let netFee, netFeeSym;
-    if (A.net === 'bitcoin') {
-      if (Buffer.byteLength(q.memo) > 80) throw err('Instrução da troca grande demais para Bitcoin.');
-      const memoScript = bitcoin.payments.embed({ data: [Buffer.from(q.memo, 'utf8')] }).output;
-      const plan = await this._planBtc(ctx, { outScript: bitcoin.address.toOutputScript(q.inbound_address, NET),
-        amount: fmtUnits(inUnits, 8), max: false, speed, extra: [{ script: memoScript }] });
-      this.prepared.set(id, { ...plan, kind: 'swap-btc', swap: swapInfo });
-      netFee = fmtUnits(plan.fee, 8); netFeeSym = 'BTC';
-    } else {
-      const n = EVM[A.net];
-      if (!q.router) throw err('Cotação sem o contrato do THORChain. Tente de novo.');
-      const router = ethers.getAddress(q.router);
-      const vault = ethers.getAddress(q.inbound_address);
-      const expiry = BigInt(q.expiry || Math.floor(Date.now() / 1000) + 900);
-      const data = new ethers.Interface(ROUTER).encodeFunctionData('depositWithExpiry', [vault, A.token || ethers.ZeroAddress, inUnits, q.memo, expiry]);
-      const built = await this._rpc(A.net, async (p) => {
-        const fees = await this._evmFees(A.net, speed);
-        const nat = await p.getBalance(ctx.evmAddress);
-        let nonce = await p.getTransactionCount(ctx.evmAddress, 'pending');
-        const txs = [];
-        let gasTotal = 0n;
-        const add = (to, value, dataX, gas) => { txs.push({ to, value, data: dataX, gasLimit: gas, nonce: nonce++, chainId: n.chainId, ...fees.req }); gasTotal += gas; };
-        if (A.token) {
-          const c = new ethers.Contract(A.token, ERC20, p);
-          const [bal, allow] = await Promise.all([c.balanceOf(ctx.evmAddress), c.allowance(ctx.evmAddress, router)]);
-          if (bal < inUnits) throw err(`Saldo de ${A.sym} insuficiente.`);
-          if (allow < inUnits) {
-            if (allow > 0n && A.net === 'ethereum' && A.sym === 'USDT') add(A.token, 0n, c.interface.encodeFunctionData('approve', [router, 0n]), 70000n);
-            add(A.token, 0n, c.interface.encodeFunctionData('approve', [router, inUnits]), 80000n);
-            add(router, 0n, data, 180000n);
-          } else {
-            const g = await p.estimateGas({ from: ctx.evmAddress, to: router, data }).catch(() => 150000n);
-            add(router, 0n, data, (g * 130n) / 100n);
-          }
-        } else {
-          const g = await p.estimateGas({ from: ctx.evmAddress, to: router, data, value: inUnits }).catch(() => 120000n);
-          add(router, inUnits, data, (g * 130n) / 100n);
-        }
-        const l1 = await this._l1Fee(A.net, p);
-        const maxCost = gasTotal * fees.max + l1 * BigInt(txs.length) * 2n;
-        const value = A.token ? 0n : inUnits;
-        if (nat < value + maxCost) throw err(`Você precisa de ~${fmtUnits(value + maxCost, 18)} ${n.native} na rede ${n.name} (valor + taxa).`);
-        return { txs, likely: gasTotal * fees.likely + l1 * BigInt(txs.length) };
-      });
-      this.prepared.set(id, { kind: 'swap-evm', acct: ctx.id, net: A.net, txs: built.txs, t: Date.now(), swap: swapInfo });
-      netFee = fmtUnits(built.likely, 18); netFeeSym = n.native;
-      swapInfo.approve = built.txs.length > 1;
-    }
-    return { id, ...swapInfo, netFee, netFeeSym, swapFee: fmtUnits(BigInt(q.fees?.total || 0), 8), swapFeeSym: B.sym,
-      seconds: Number(q.total_swap_seconds || 0) || Number(q.inbound_confirmation_seconds || 0) + Number(q.outbound_delay_seconds || 0),
-      toleranceBps: THOR.toleranceBps, warning: q.warning || '' };
-  }
-
-  async swapList() {
-    const ctx = this._ctx();
-    const mine = this.cfg.swaps.filter((s) => s.acct === ctx.id).slice(0, 10);
-    await Promise.all(mine.filter((s) => s.status === 'pending' && Date.now() / 1000 - s.time < 86400 * 3).map(async (s) => {
-      try {
-        const st = await this._thor(`/thorchain/tx/status/${s.hash.replace(/^0x/, '').toUpperCase()}`);
-        const g = st.stages || {};
-        const outs = st.out_txs || [];
-        if (outs.some((o) => /^REFUND/i.test(o.memo || ''))) s.status = 'refunded';
-        else if (g.outbound_signed?.completed) s.status = 'done';
-        s.stage = g.swap_finalised?.completed ? 3 : g.inbound_finalised?.completed ? 2 : g.inbound_observed?.completed ? 1 : 0;
-      } catch { /* o THORChain ainda não viu a transação */ }
-    }));
-    this._save();
-    return mine.map((s) => ({ ...s, track: `${THOR.tracker}/${s.hash.replace(/^0x/, '')}` }));
-  }
 }
+
+require('./swap').install(Wallet, { err, getJSON, fmtUnits, parseAmt, ERC20, ROUTER, NET });
 
 module.exports = { Wallet, encryptSeed, decryptSeed, deriveKeys, btcAddressOf, parseZpub, EVM, BTC };

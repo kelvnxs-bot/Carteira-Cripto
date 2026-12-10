@@ -6,7 +6,7 @@ const IC = { BTC: 'ti-currency-bitcoin', BTCB: 'ti-currency-bitcoin', ETH: 'ti-c
 const NAV = [['home', 'ti-home', 'Início'], ['send', 'ti-arrow-up-right', 'Enviar'], ['recv', 'ti-arrow-down-left', 'Receber'],
   ['swap', 'ti-arrows-exchange', 'Trocar'], ['hist', 'ti-history', 'Histórico'], ['cfg', 'ti-settings', 'Ajustes']];
 const blankSend = () => ({ i: -1, to: '', amt: '', max: false, speed: 1, busy: false, err: '' });
-const blankSwap = () => ({ from: null, to: null, amt: '', max: false, est: null, estBusy: false, busy: false, err: '' });
+const blankSwap = () => ({ from: null, to: null, amt: '', max: false, routes: null, routesBusy: false, route: null, showAll: false, busy: false, err: '' });
 
 const S = { screen: 'boot', v: 'home', ov: '', st: null, data: null, loading: false, homeNet: 'all',
   hist: null, histLoading: false, histNet: 'all', recvNet: null, recv: null,
@@ -23,7 +23,7 @@ const icon = (sym) => IC[sym] || 'ti-coin';
 const cur = () => S.st?.accounts?.find((a) => a.id === S.st.active);
 const isWatch = () => cur()?.type === 'watch';
 const price = (sym) => S.data?.prices?.[sym]?.brl;
-const mins = (s) => (s > 0 ? `~${Math.max(1, Math.round(s / 60))} min` : '—');
+const mins = (s) => (s > 0 ? (s < 60 ? `~${Math.round(s)} s` : `~${Math.round(s / 60)} min`) : '—');
 
 async function call(m, ...a) { const r = await api.call(m, ...a); if (!r.ok) throw new Error(r.error); return r.data; }
 
@@ -180,28 +180,33 @@ function recvView() {
 
 // ---------- Trocar ----------
 function swapBal(asset) {
-  const a = S.data?.assets.find((x) => x.net === asset.net && (x.token || null) === (asset.token || null) && (asset.token || x.sym === asset.sym));
-  return a ? a : { amount: '0', num: 0 };
+  const a = S.data?.assets.find((x) => x.net === asset.net && (x.token || '').toLowerCase() === (asset.token || '').toLowerCase());
+  return a || { amount: '0', num: 0 };
 }
 
 function swapView() {
   if (isWatch()) return `<h2>Trocar</h2>` + watchNotice('trocar');
   const list = S.swapAssets;
-  if (!list) return `<h2>Trocar</h2><p class="mut"><i class="ti ti-loader-2 spin"></i> Buscando pares disponíveis…</p>`;
-  if (list.error) return `<h2>Trocar</h2><div class="card gl"><p>Não consegui falar com o THORChain agora.</p><p class="sm mut">${esc(list.error)}</p><button class="btn" data-act="swap-reload">Tentar de novo</button></div>`;
+  if (!list) return `<h2>Trocar</h2><p class="mut"><i class="ti ti-loader-2 spin"></i> Carregando…</p>`;
   const s = S.swap;
-  const byAsset = (id) => list.find((a) => a.asset === id);
-  if (!byAsset(s.from)) s.from = (list.find((a) => a.asset === 'BSC.BNB') || list[0]).asset;
-  if (!byAsset(s.to) || s.to === s.from) s.to = (list.find((a) => a.asset === 'BTC.BTC' && a.asset !== s.from) || list.find((a) => a.asset !== s.from)).asset;
-  const A = byAsset(s.from), B = byAsset(s.to);
+  const byId = (id) => list.find((a) => a.asset === id);
+  if (!byId(s.from)) s.from = (byId('bsc:native') || list[0]).asset;
+  if (!byId(s.to) || s.to === s.from) s.to = ((s.from !== 'bitcoin:native' && byId('bitcoin:native')) || list.find((a) => a.asset !== s.from)).asset;
+  const A = byId(s.from), B = byId(s.to);
   const bal = swapBal(A);
-  const inNum = s.max ? bal.num : Number(normAmount(s.amt) || 0);
-  const e = s.est;
-  const outNum = e && !e.error ? Number(e.expectedOut) : 0;
-  const opt = (sel) => list.map((x) => `<option value="${esc(x.asset)}" ${x.asset === sel ? 'selected' : ''}>${esc(x.sym)} · ${esc(x.netName)}</option>`).join('');
+  const inNum = s.max ? Number(s.routes?.amountIn || bal.num) : Number(normAmount(s.amt) || 0);
+  const routes = s.routes?.routes || [];
+  if (routes.length && !routes.some((r) => r.provider === s.route)) s.route = routes[0].provider;
+  const sel = routes.find((r) => r.provider === s.route);
+  const outNum = sel ? Number(sel.out) : 0;
+  const opt = (cur) => list.map((x) => `<option value="${esc(x.asset)}" ${x.asset === cur ? 'selected' : ''}>${esc(x.sym)} · ${esc(x.netName)}</option>`).join('');
+  const row = (r, i) => `<div class="row click" data-act="swap-pick" data-p="${esc(r.provider)}" style="padding:9px 14px;${r.provider === s.route ? 'background:rgba(95,208,143,.06)' : ''}">
+    <i class="ti ${r.provider === s.route ? 'ti-circle-check' : 'ti-route'}" style="font-size:16px"></i>
+    <div><div>${esc(r.name)} ${i === 0 ? '<span class="tag" style="background:rgba(95,208,143,.15);color:var(--up)">Melhor rota</span>' : ''}</div><div class="sm mut">${mins(r.seconds)}</div></div>
+    <div class="r"><div>${amt(r.out, B.sym)}</div>${i ? `<div class="sm" style="color:var(--down)">−${String(r.diffPct).replace('.', ',')}%</div>` : ''}</div></div>`;
   const swaps = S.swaps || [];
   const stLabel = (x) => x.status === 'done' ? '<span style="color:var(--up)">Concluída</span>' : x.status === 'refunded' ? '<span class="warn">Devolvida</span>'
-    : `<span class="warn">${['Enviada, aguardando o THORChain', 'Recebida pelo THORChain', 'Confirmada, trocando', 'Trocada, enviando'][x.stage || 0]}</span>`;
+    : x.status === 'failed' ? '<span style="color:var(--down)">Falhou</span>' : `<span class="warn">${['Enviada, aguardando', 'Depósito recebido', 'Trocando', 'Enviando para você'][x.stage || 0]}</span>`;
   return `<h2>Trocar</h2>
   <div class="card gl" style="margin-bottom:0;border-radius:14px">
     <div style="display:flex;justify-content:space-between" class="sm mut"><span>Você envia</span><span>Saldo ${amt(bal.amount, A.sym)} · <a href="#" data-act="swap-max" style="color:inherit">${s.max ? 'Digitar valor' : 'Máx'}</a></span></div>
@@ -211,23 +216,21 @@ function swapView() {
   </div>
   <div style="display:flex;justify-content:center;margin:-10px 0;position:relative;z-index:1"><button class="btn" data-act="swap-flip" aria-label="Inverter" style="width:34px;height:34px;padding:0;border-radius:50%;background:var(--bg)"><i class="ti ti-arrows-down-up"></i></button></div>
   <div class="card gl" style="border-radius:14px">
-    <div class="sm mut">Você recebe (estimado)</div>
-    <div style="display:flex;gap:8px;margin-top:6px;align-items:center"><div style="font-size:20px;font-weight:600;flex:1;min-height:44px;display:flex;align-items:center">${s.estBusy ? '<i class="ti ti-loader-2 spin"></i>' : outNum ? amt(e.expectedOut, B.sym) : '0'}</div>
+    <div class="sm mut">Você recebe</div>
+    <div style="display:flex;gap:8px;margin-top:6px;align-items:center"><div style="font-size:20px;font-weight:600;flex:1;min-height:44px;display:flex;align-items:center">${s.routesBusy ? '<i class="ti ti-loader-2 spin"></i>' : outNum ? amt(sel.out, B.sym) : '0'}</div>
       <select class="in" id="sto" style="width:170px;height:44px">${opt(s.to)}</select></div>
-    <div class="sm mut" style="margin-top:4px">${outNum && price(B.sym) ? '≈ ' + brl(outNum * price(B.sym)) + ' · ' : ''}chega na sua ${esc(cur()?.name)} (${B.net === 'bitcoin' ? 'Bitcoin' : esc(B.netName)})</div>
+    <div class="sm mut" style="margin-top:4px">${outNum && price(B.sym) ? '≈ ' + brl(outNum * price(B.sym)) + ' · ' : ''}chega na sua ${esc(cur()?.name)}</div>
   </div>
-  ${e && !e.error && outNum ? `<div class="card gl" style="padding:4px 14px">
-    <div class="kv"><span class="mut">Cotação</span><span class="v">1 ${esc(A.sym)} = ${amt(outNum / inNum, B.sym)} ${esc(B.sym)}</span></div>
-    <div class="kv"><span class="mut">Taxa da troca</span><span class="v">${amt(e.swapFee, B.sym)} ${esc(B.sym)}${price(B.sym) ? ' · ' + brl(Number(e.swapFee) * price(B.sym)) : ''}</span></div>
-    <div class="kv"><span class="mut">Proteção de preço</span><span class="v">até 1% · senão devolve</span></div>
-    <div class="kv"><span class="mut">Tempo estimado</span><span class="v">${mins(e.seconds)}</span></div></div>` : ''}
-  ${e?.belowMin ? `<p class="warn">Valor mínimo para esse par: ~${amt(e.min, A.sym)} ${esc(A.sym)}.</p>` : ''}
-  <div class="err" id="err">${esc(s.err || (e?.error || ''))}</div>
-  <p class="sm mut" style="display:flex;gap:6px;align-items:center;margin:0 2px 10px"><i class="ti ti-route"></i>Via THORChain · ${B.net === 'bitcoin' ? 'BTC nativo, ' : ''}sem custódia</p>
-  <button class="btn pri" data-act="swap-review" style="width:100%;height:38px" ${s.busy ? 'disabled' : ''}>${s.busy ? '<i class="ti ti-loader-2 spin"></i>Preparando…' : 'Revisar troca'}</button>
+  ${routes.length ? `<div class="list gl" style="margin-bottom:10px">${row(routes.find((r) => r.provider === s.route), routes.findIndex((r) => r.provider === s.route))}
+    ${routes.length > 1 ? `<div class="row click sm mut" data-act="swap-more" style="padding:8px 14px;justify-content:space-between"><span>${s.showAll ? 'Esconder outras rotas' : `Ver outras rotas (${routes.length - 1})`}</span><i class="ti ti-chevron-${s.showAll ? 'up' : 'down'}"></i></div>` : ''}
+    ${s.showAll ? routes.map((r, i) => (r.provider === s.route ? '' : row(r, i))).join('') : ''}</div>
+    <p class="sm mut" style="margin:0 2px 10px">Os valores já descontam as taxas da troca. A taxa da rede aparece na revisão.</p>` : ''}
+  ${s.routes && !routes.length && !s.routesBusy ? `<p class="warn">Nenhuma rota para esse par agora.${s.routes.errors?.length ? ' ' + esc(s.routes.errors[0]) : ''}</p>` : ''}
+  <div class="err" id="err">${esc(s.err)}</div>
+  <button class="btn pri" data-act="swap-review" style="width:100%;height:38px" ${s.busy || !sel ? 'disabled' : ''}>${s.busy ? '<i class="ti ti-loader-2 spin"></i>Preparando…' : 'Revisar troca'}</button>
   ${swaps.length ? `<div class="list gl" style="margin-top:14px"><div class="sm mut" style="padding:10px 14px 0">Suas trocas</div>${swaps.map((x) => `<div class="row click" data-act="open" data-url="${esc(x.track)}">
     <i class="ti ${x.status === 'pending' ? 'ti-loader-2 spin' : x.status === 'done' ? 'ti-circle-check' : 'ti-arrow-back-up'}" style="font-size:17px"></i>
-    <div><div>${amt(x.amountIn, x.fromSym)} ${esc(x.fromSym)} → ${esc(x.toSym)}</div><div class="sm">${stLabel(x)}</div></div>
+    <div><div>${amt(x.amountIn, x.fromSym)} ${esc(x.fromSym)} → ${esc(x.toSym)}</div><div class="sm">${stLabel(x)} <span class="mut">· ${esc(x.providerName || 'THORChain')}</span></div></div>
     <div class="r sm mut">${new Date(x.time * 1000).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div></div>`).join('')}</div>` : ''}`;
 }
 
@@ -235,15 +238,15 @@ function swapDlg(q) {
   const vIn = price(q.fromSym) ? Number(q.amountIn) * price(q.fromSym) : null;
   const vOut = price(q.toSym) ? Number(q.expectedOut) * price(q.toSym) : null;
   const fNet = price(q.netFeeSym) ? Number(q.netFee) * price(q.netFeeSym) : null;
-  const fSwap = price(q.swapFeeSym) ? Number(q.swapFee) * price(q.swapFeeSym) : null;
+  const pct = (q.toleranceBps / 100).toString().replace('.', ',');
   return `<div class="ov"><div class="dlg gl"><h2>Confirmar troca</h2>
   <div class="kv"><span class="mut">Envia</span><b class="v">${amt(q.amountIn, q.fromSym)} ${esc(q.fromSym)} <span class="sm mut">(${esc(q.fromNet)})</span><br><span class="sm mut">${brl(vIn)}</span></b></div>
-  <div class="kv"><span class="mut">Recebe (estimado)</span><b class="v">${amt(q.expectedOut, q.toSym)} ${esc(q.toSym)} <span class="sm mut">(${esc(q.toNet)})</span><br><span class="sm mut">${brl(vOut)}</span></b></div>
+  <div class="kv"><span class="mut">Recebe</span><b class="v">${amt(q.expectedOut, q.toSym)} ${esc(q.toSym)} <span class="sm mut">(${esc(q.toNet)})</span><br><span class="sm mut">${brl(vOut)}</span></b></div>
+  <div class="kv"><span class="mut">Rota</span><span class="v">${esc(q.providerName)}</span></div>
   <div class="kv" style="align-items:flex-start"><span class="mut">Chega em</span><span class="v mono" style="font-size:12px">${esc(q.dest)}</span></div>
-  <div class="kv"><span class="mut">Taxas</span><span class="v">${brl((fNet || 0) + (fSwap || 0))}<br><span class="sm mut">rede ${amt(q.netFee, q.netFeeSym)} ${esc(q.netFeeSym)} + troca ${amt(q.swapFee, q.swapFeeSym)} ${esc(q.swapFeeSym)}</span></span></div>
+  <div class="kv"><span class="mut">Taxa da rede</span><span class="v">${amt(q.netFee, q.netFeeSym)} ${esc(q.netFeeSym)}${fNet != null ? ' · ' + brl(fNet) : ''}</span></div>
   <div class="kv"><span class="mut">Tempo estimado</span><span class="v">${mins(q.seconds)}</span></div>
-  <p class="sm mut">Se o preço piorar mais de 1% até a troca acontecer, o THORChain devolve o valor (menos as taxas de rede).${q.approve ? ' Antes, uma transação rápida autoriza o uso do token — são duas assinaturas automáticas.' : ''}</p>
-  ${q.warning ? `<p class="warn">${esc(q.warning)}</p>` : ''}
+  <p class="sm mut">Se o preço piorar mais de ${pct}% até a troca acontecer, ela é cancelada${q.provider === 'uniswap' || q.provider === 'pancake' ? ' e nada é trocado (só a taxa da rede é gasta)' : ' e o valor volta para você (menos as taxas de rede)'}.${q.approve ? ' Antes, uma transação rápida autoriza o uso do token — são duas assinaturas automáticas.' : ''}</p>
   <div class="err" id="err2"></div>
   <div style="display:flex;gap:8px;margin-top:8px"><button class="btn" data-act="close" style="flex:1">Cancelar</button><button class="btn pri" data-act="swap-go" data-id="${esc(q.id)}" style="flex:1" ${S.busy ? 'disabled' : ''}>${S.busy ? `<i class="ti ti-loader-2 spin"></i>${q.approve ? 'Autorizando e enviando…' : 'Enviando…'}` : 'Trocar agora'}</button></div></div></div>`;
 }
@@ -294,7 +297,8 @@ function cfgView() {
     <div class="kv"><span>Ocultar saldos</span><button class="sw ${p.hide ? 'on' : ''}" data-act="hide" role="switch" aria-checked="${!!p.hide}" aria-label="Ocultar saldos"></button></div>
     <div class="kv"><span>Bloquear sozinho após</span><select class="in" id="lockMin" style="width:120px;height:32px">${[1, 5, 15, 30].map((m) => `<option value="${m}" ${p.lockMin === m ? 'selected' : ''}>${m} min</option>`).join('')}</select></div>
     <div class="kv" style="flex-wrap:wrap"><span>Chave Etherscan <span class="sm mut">(opcional, histórico da BSC)</span></span><span style="display:flex;gap:6px;flex:1;min-width:220px"><input class="in mono" id="eskey" type="password" value="${esc(p.etherscanKey)}" placeholder="Cole a chave" style="height:32px;font-size:13px"><button class="btn" data-act="savekey">Salvar</button></span></div>
-    <p class="sm mut" style="margin:6px 0 0"><a href="#" data-act="eskeys" style="color:inherit">Criar chave grátis no site da Etherscan</a></p></div>
+    <p class="sm mut" style="margin:6px 0 0"><a href="#" data-act="eskeys" style="color:inherit">Criar chave grátis no site da Etherscan</a></p>
+    <div class="kv" style="flex-wrap:wrap"><span>Chave NEAR Intents <span class="sm mut">(opcional, troca ~0,2% mais barata)</span></span><span style="display:flex;gap:6px;flex:1;min-width:220px"><input class="in mono" id="nkey" type="password" value="${esc(p.nearKey || '')}" placeholder="Cole a chave" style="height:32px;font-size:13px"><button class="btn" data-act="savenkey">Salvar</button></span></div></div>
 
   <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Segurança</div>
     ${a?.type === 'seed' ? `<div class="kv"><span>Ver frase de “${esc(a.name)}”</span><button class="btn" data-act="seed">Mostrar</button></div>` : ''}
@@ -324,14 +328,65 @@ function addDlg() {
   if (a.step === 'choose') return box(`<h2>Adicionar carteira</h2><div style="display:flex;flex-direction:column;gap:8px">
     <button class="btn" data-act="add-new" style="height:38px"><i class="ti ti-plus"></i>Criar nova (12 palavras)</button>
     <button class="btn" data-act="add-imp" style="height:38px"><i class="ti ti-download"></i>Importar frase de recuperação</button>
+    <button class="btn" data-act="add-vanity" style="height:38px"><i class="ti ti-sparkles"></i>Endereço personalizado (0xCAFE…)</button>
     <button class="btn" data-act="add-watch" style="height:38px"><i class="ti ti-eye"></i>Só visualizar (endereço ou zpub)</button></div>
     <button class="btn" data-act="close" style="width:100%;margin-top:12px">Cancelar</button>`);
-  if (a.step === 'new') return box(`<h2>Nova carteira</h2>${nameF}<p class="warn"><i class="ti ti-alert-triangle"></i> Anote as 12 palavras em papel, na ordem. Elas são diferentes das da sua outra carteira.</p>${words(a.phrase)}
+  if (a.step === 'vanity') {
+    const v = vanityPrefix(a.raw || '');
+    const t = v.ok && v.hex ? vanityEta(v.hex.length) : '';
+    return box(`<h2>Endereço personalizado</h2><p class="sm mut">Digite como o endereço deve começar. Letras que não existem viram números parecidos: o→0, i/l→1, s→5, g→6, t→7, z→2.</p>
+    <div class="f"><label for="vraw">Começo do endereço</label><input class="in mono" id="vraw" maxlength="7" value="${esc(a.raw || '')}" placeholder="cafe, gabiel, 51995…" autocomplete="off" spellcheck="false"></div>
+    <div class="addr mono" style="font-size:18px;text-align:center" id="vprev">${v.ok && v.hex ? `0x<b>${esc(v.hex.toUpperCase())}</b>…` : '0x…'}</div>
+    <p class="sm ${v.ok ? 'mut' : 'warn'}" id="vinfo" style="text-align:center">${v.ok ? t : esc(v.msg)}</p>
+    <p class="sm mut">A busca roda só no seu computador e cria uma carteira nova com frase de 12 palavras, como qualquer outra.</p>
+    ${foot('vanity-go', 'Gerar')}`);
+  }
+  if (a.step === 'vanityRun') {
+    const st = a.st || {};
+    return box(`<h2>Procurando 0x${esc((a.hex || '').toUpperCase())}…</h2>
+    <div style="text-align:center;margin:14px 0"><i class="ti ti-loader-2 spin" style="font-size:30px"></i></div>
+    <div class="kv"><span class="mut">Tentativas</span><span class="v">${(st.tries || 0).toLocaleString('pt-BR')}</span></div>
+    <div class="kv"><span class="mut">Velocidade</span><span class="v">${Math.round(st.rate || 0).toLocaleString('pt-BR')} por segundo · ${st.workers || '…'} núcleos</span></div>
+    <div class="kv"><span class="mut">Tempo</span><span class="v">${fmtSecs(st.secs || 0)} ${st.rate ? '· previsão ~' + fmtSecs(16 ** a.hex.length / st.rate) : ''}</span></div>
+    <p class="sm mut">É sorte: pode sair antes ou depois da previsão. Pode deixar rodando e usar o computador normalmente.</p>
+    <div class="err" id="err2">${esc(st.error || '')}</div>
+    <button class="btn" data-act="vanity-stop" style="width:100%">Cancelar busca</button>`);
+  }
+  if (a.step === 'new') return box(`<h2>${a.vanity ? 'Endereço encontrado' : 'Nova carteira'}</h2>${a.vanity ? `<div class="addr mono" style="text-align:center;margin-bottom:10px">${esc(a.vanity)}</div>` : ''}${nameF}<p class="warn"><i class="ti ti-alert-triangle"></i> Anote as 12 palavras em papel, na ordem. Elas são diferentes das da sua outra carteira.</p>${words(a.phrase)}
     <label class="sm" style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="ck"> Anotei as 12 palavras em papel</label>${foot('add-new-next', 'Continuar')}`);
   if (a.step === 'check') return box(`<h2>Confirme a frase</h2>${askFields(a.ask)}${foot('add-new-save', 'Criar carteira')}`);
   if (a.step === 'imp') return box(`<h2>Importar carteira</h2>${nameF}<div class="f"><label for="ph">Frase de recuperação</label><textarea class="in mono" id="ph" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></div>${foot('add-imp-save', 'Importar')}`);
   if (a.step === 'watch') return box(`<h2>Só visualizar</h2>${watchFields}${foot('add-watch-save', 'Adicionar')}`);
   return '';
+}
+
+const LEET = { o: '0', i: '1', l: '1', s: '5', g: '6', t: '7', z: '2' };
+function vanityPrefix(raw) {
+  const r = String(raw).toLowerCase().replace(/^0x/, '').replace(/\s/g, '');
+  const hex = [...r].map((c) => LEET[c] || c).join('');
+  const bad = [...new Set([...hex].filter((c) => !/[0-9a-f]/.test(c)))];
+  if (bad.length) return { ok: false, hex, msg: `Não existe no endereço: ${bad.join(', ')}` };
+  if (hex.length > 7) return { ok: false, hex, msg: 'Máximo de 7 caracteres (8 levaria dias).' };
+  return { ok: true, hex };
+}
+const fmtSecs = (x) => (x < 60 ? `${Math.max(1, Math.round(x))} s` : x < 3600 ? `${Math.round(x / 60)} min` : x < 86400 ? `${(x / 3600).toFixed(1).replace('.', ',')} h` : `${Math.round(x / 86400)} dias`);
+function vanityEta(len) { const rate = S.vanityRate || 4000; return `Previsão: ~${fmtSecs(16 ** len / rate)} ${S.vanityRate ? '' : '(estimativa)'}`; }
+
+let vanityTimer;
+async function vanityPoll() {
+  clearTimeout(vanityTimer);
+  if (!S.add || S.add.step !== 'vanityRun') return;
+  const r = await api.vanityStatus();
+  const st = r.data;
+  S.add.st = st;
+  if (st.rate) S.vanityRate = st.rate;
+  if (st.address) {
+    const f = (await api.vanityTake()).data;
+    if (f) { S.add = { step: 'new', phrase: f.phrase, vanity: f.address, name: '0x' + S.add.hex.toUpperCase() }; return draw(); }
+  }
+  if (!st.running && st.error) return draw();
+  draw();
+  vanityTimer = setTimeout(vanityPoll, 700);
 }
 
 // ---------- Desenho e navegação ----------
@@ -373,25 +428,25 @@ async function loadRecv() {
 
 async function loadSwap() {
   if (isWatch()) return;
-  if (!S.swapAssets || S.swapAssets.error) {
-    try { S.swapAssets = await call('swapAssets'); } catch (e) { S.swapAssets = { error: e.message }; }
-  }
+  try { S.swapAssets = await call('swapAssets'); } catch { S.swapAssets = []; }
+  soft();
   try { S.swaps = await call('swapList'); } catch { /* fica sem lista */ }
   soft();
 }
 
-let estTimer;
+let estTimer, estSeq = 0;
 function estimate() {
   clearTimeout(estTimer);
   const s = S.swap;
   const v = s.max ? null : normAmount(s.amt);
-  if (!s.max && !(Number(v) > 0)) { s.est = null; return soft(); }
+  if (!s.max && !(Number(v) > 0)) { s.routes = null; s.routesBusy = false; return soft(); }
+  s.routesBusy = true; soft();
   estTimer = setTimeout(async () => {
-    let amount = v;
-    if (s.max) { const b = swapBal(S.swapAssets.find((a) => a.asset === s.from)); amount = String(b.num * 0.98); }
-    s.estBusy = true; soft();
-    try { s.est = await call('swapEstimate', { from: s.from, to: s.to, amount }); } catch (e) { s.est = { error: e.message }; }
-    s.estBusy = false; soft();
+    const my = ++estSeq;
+    let r;
+    try { r = await call('swapRoutes', { from: s.from, to: s.to, amount: v, max: s.max }); } catch (e) { r = { routes: [], errors: [e.message] }; }
+    if (my !== estSeq) return; // chegou uma cotação mais nova
+    s.routes = r; s.routesBusy = false; soft();
   }, 700);
 }
 
@@ -508,6 +563,15 @@ const actions = {
   'add-new': async () => { S.add = { step: 'new', phrase: await call('newMnemonic'), name: '' }; draw(); },
   'add-imp': () => { S.add = { step: 'imp' }; draw(); },
   'add-watch': () => { S.add = { step: 'watch' }; draw(); },
+  'add-vanity': () => { S.add = { step: 'vanity', raw: '' }; draw(); $('vraw').focus(); },
+  'vanity-go': async () => {
+    const v = vanityPrefix($('vraw').value);
+    if (!v.ok || !v.hex) return showErr('err2', v.msg || 'Digite o começo do endereço.');
+    const r = await api.vanityStart(v.hex);
+    if (!r.ok) return showErr('err2', r.error);
+    S.add = { step: 'vanityRun', hex: v.hex, st: { workers: r.data.workers } }; draw(); vanityPoll();
+  },
+  'vanity-stop': async () => { await api.vanityStop(); S.add = { step: 'vanity', raw: S.add.hex }; draw(); },
   'add-new-next': () => {
     if (!$('ck').checked) return showErr('err2', 'Marque a caixa depois de anotar as palavras.');
     S.add.name = $('aname').value; S.add.step = 'check'; S.add.ask = pickAsk(); draw();
@@ -544,14 +608,15 @@ const actions = {
   },
   'sent-done': () => { S.ov = ''; S.hist = null; go('hist'); setTimeout(refresh, 4000); },
   'swap-max': () => { S.swap.max = !S.swap.max; S.swap.err = ''; estimate(); draw(); },
-  'swap-flip': () => { const s = S.swap; [s.from, s.to] = [s.to, s.from]; s.amt = ''; s.max = false; s.est = null; draw(); },
-  'swap-reload': () => { S.swapAssets = null; draw(); loadSwap(); },
+  'swap-flip': () => { const s = S.swap; [s.from, s.to] = [s.to, s.from]; s.amt = ''; s.max = false; s.routes = null; draw(); },
+  'swap-more': () => { S.swap.showAll = !S.swap.showAll; draw(); },
+  'swap-pick': (el) => { S.swap.route = el.dataset.p; S.swap.showAll = false; draw(); },
   'swap-review': async () => {
     const s = S.swap;
     const v = s.max ? null : normAmount(s.amt);
     if (!s.max && !(Number(v) > 0)) { s.err = 'Informe uma quantidade válida.'; return draw(); }
     s.err = ''; s.busy = true; draw();
-    try { const q = await call('swapQuote', { from: s.from, to: s.to, amount: v, max: s.max, speed: 1 }); s.busy = false; S.squote = q; S.ov = swapDlg(q); draw(); }
+    try { const q = await call('swapQuote', { from: s.from, to: s.to, amount: v, max: s.max, speed: 1, provider: s.route }); s.busy = false; S.squote = q; S.ov = swapDlg(q); draw(); }
     catch (e) { s.busy = false; s.err = e.message; draw(); }
   },
   'swap-go': async (el) => {
@@ -559,17 +624,18 @@ const actions = {
     try {
       const r = await call('confirm', el.dataset.id);
       S.busy = false;
-      S.ov = doneDlg('Troca enviada', `${amt(S.squote.amountIn, S.squote.fromSym)} ${esc(S.squote.fromSym)} → ${esc(S.squote.toSym)}. Em ${mins(S.squote.seconds)} o ${esc(S.squote.toSym)} chega na sua carteira; acompanhe em “Suas trocas”.`, { ...r, url: r.track || r.url }, 'swap-done');
+      S.ov = doneDlg('Troca enviada', `${amt(S.squote.amountIn, S.squote.fromSym)} ${esc(S.squote.fromSym)} → ${esc(S.squote.toSym)} pela ${esc(S.squote.providerName)}. Em ${mins(S.squote.seconds)} chega na sua carteira; acompanhe em “Suas trocas”.`, { ...r, url: r.track || r.url }, 'swap-done');
       S.swap = { ...blankSwap(), from: S.swap.from, to: S.swap.to };
       draw();
     } catch (e) { S.busy = false; S.ov = swapDlg(S.squote); draw(); showErr('err2', e.message); }
   },
   'swap-done': () => { S.ov = ''; S.hist = null; loadSwap(); draw(); setTimeout(refresh, 5000); },
-  close: () => { S.ov = ''; S.add = null; S.busy = false; draw(); },
+  close: () => { if (S.add?.step === 'vanityRun') api.vanityStop(); S.ov = ''; S.add = null; S.busy = false; draw(); },
   copy: async (el) => { await api.copy(el.dataset.text); const old = el.innerHTML; el.innerHTML = '<i class="ti ti-check"></i>' + (old.includes('Copiar') ? 'Copiado' : ''); setTimeout(() => { if (el.isConnected) el.innerHTML = old; }, 1500); },
   open: (el) => api.open(el.dataset.url),
   'hist-reload': () => loadHist(),
   eskeys: () => api.openEtherscanKeys(),
+  savenkey: async () => { await setPref({ nearKey: $('nkey').value.trim() }); },
   savekey: async () => { await setPref({ etherscanKey: $('eskey').value.trim() }); S.hist = null; },
   addtoken: async () => {
     const net = $('tnet').value, addr = $('taddr').value.trim();
@@ -630,6 +696,13 @@ document.addEventListener('input', (e) => {
     if ($('amtbrl') && p) $('amtbrl').textContent = '≈ ' + brl(Number(normAmount(e.target.value) || 0) * p);
   }
   if (id === 'samt' && !S.swap.max) { S.swap.amt = e.target.value; S.swap.err = ''; estimate(); }
+  if (id === 'vraw' && S.add) {
+    S.add.raw = e.target.value;
+    const v = vanityPrefix(e.target.value);
+    $('vprev').innerHTML = v.ok && v.hex ? `0x<b>${esc(v.hex.toUpperCase())}</b>…` : '0x…';
+    $('vinfo').className = 'sm ' + (v.ok ? 'mut' : 'warn');
+    $('vinfo').textContent = v.ok ? (v.hex ? vanityEta(v.hex.length) : '') : v.msg;
+  }
 });
 
 document.addEventListener('change', (e) => {
@@ -640,7 +713,7 @@ document.addEventListener('change', (e) => {
     const s = S.swap;
     const v = e.target.value;
     if (id === 'sfrom') { if (v === s.to) s.to = s.from; s.from = v; s.amt = ''; s.max = false; } else { if (v === s.from) s.from = s.to; s.to = v; }
-    s.est = null; s.err = ''; draw(); estimate();
+    s.routes = null; s.route = null; s.err = ''; draw(); estimate();
   }
 });
 
@@ -648,6 +721,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && (S.ov || S.add) && !S.busy) return actions.close();
   if (e.key !== 'Enter' || e.target.tagName === 'TEXTAREA') return;
   if (e.target.id === 'upw') actions.unlock();
+  else if (e.target.id === 'vraw') actions['vanity-go']();
   else if (e.target.closest('.dlg')) { const b = e.target.closest('.dlg').querySelector('.btn.pri'); if (b) b.click(); }
 });
 

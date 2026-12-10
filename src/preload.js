@@ -8,5 +8,9 @@ contextBridge.exposeInMainWorld('api', {
   openEtherscanKeys: () => ipcRenderer.invoke('openEtherscanKeys'),
   checkUpdate: () => ipcRenderer.invoke('checkUpdate'),
   appVersion: () => ipcRenderer.invoke('appVersion'),
+  vanityStart: (prefix) => ipcRenderer.invoke('vanityStart', prefix),
+  vanityStatus: () => ipcRenderer.invoke('vanityStatus'),
+  vanityTake: () => ipcRenderer.invoke('vanityTake'),
+  vanityStop: () => ipcRenderer.invoke('vanityStop'),
   platform: process.platform,
 });

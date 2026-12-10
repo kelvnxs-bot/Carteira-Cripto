@@ -66,8 +66,34 @@ const THOR = {
   apis: ['https://gateway.liquify.com/chain/thorchain_api', 'https://thornode.ninerealms.com'],
   chains: { BTC: 'bitcoin', BSC: 'bsc', ETH: 'ethereum', BASE: 'base' },
   toleranceBps: 100, // proteção de preço: até 1%; acima disso a troca é devolvida
-  gasReserve: { bsc: '0.002', ethereum: '0.004', base: '0.0003' },
+  gasReserve: { bsc: '0.002', ethereum: '0.004', base: '0.0003', arbitrum: '0.0003', polygon: '0.3' },
   tracker: 'https://runescan.io/tx',
 };
 
-module.exports = { EVM, BTC, PRICE_IDS, THOR };
+// NEAR Intents (1Click API): cotação de vários market makers, depósito simples
+const NEAR = {
+  api: 'https://1click.chaindefuser.com/v0',
+  chains: { bitcoin: 'btc', bsc: 'bsc', ethereum: 'eth', arbitrum: 'arb', base: 'base', polygon: 'pol' },
+  slippageBps: 100,
+  explorer: 'https://explorer.near-intents.org/transactions',
+};
+
+// DEX na mesma rede. Endereços das documentações oficiais da Uniswap (v3) e PancakeSwap (Router V2).
+const DEX = {
+  slippageBps: 50, // 0,5%
+  uniswap: {
+    fees: [100, 500, 3000, 10000],
+    nets: {
+      ethereum: { quoter: '0x61fFE014bA17989E743c5F6cB21bF9697530B21e', router: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45', wrapped: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' },
+      arbitrum: { quoter: '0x61fFE014bA17989E743c5F6cB21bF9697530B21e', router: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45', wrapped: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1' },
+      polygon: { quoter: '0x61fFE014bA17989E743c5F6cB21bF9697530B21e', router: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45', wrapped: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270' },
+      base: { quoter: '0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a', router: '0x2626664c2603336E57B271c5C0b26F421741e481', wrapped: '0x4200000000000000000000000000000000000006' },
+      bsc: { quoter: '0x78D78E420Da98ad378D7799bE8f4AF69033EB077', router: '0xB971eF87ede563556b2ED4b1C0b0019111Dd85d2', wrapped: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c' },
+    },
+  },
+  pancake: {
+    nets: { bsc: { router: '0x10ED43C718714eb63d5aA57B78B54704E256024E', wrapped: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c' } },
+  },
+};
+
+module.exports = { EVM, BTC, PRICE_IDS, THOR, NEAR, DEX };

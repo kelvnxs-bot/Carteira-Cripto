@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, shell, clipboard, Menu, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, clipboard, Menu, session, utilityProcess } = require('electron');
+const os = require('os');
 const path = require('path');
 const QRCode = require('qrcode');
 const { Wallet } = require('./wallet');
@@ -9,7 +10,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 let win, wallet;
 const EXPLORERS = ['mempool.space', 'blockstream.info', 'bscscan.com', 'etherscan.io', 'arbiscan.io', 'basescan.org',
   'polygonscan.com', 'eth.blockscout.com', 'base.blockscout.com', 'arbitrum.blockscout.com', 'polygon.blockscout.com',
-  'runescan.io', 'github.com'];
+  'runescan.io', 'github.com', 'explorer.near-intents.org'];
 const REPO = 'kelvnxs-bot/Carteira-Cripto';
 
 function createWindow() {
@@ -40,7 +41,7 @@ app.whenReady().then(() => {
   // Só estes métodos da carteira podem ser chamados pela interface.
   const ALLOWED = ['status', 'newMnemonic', 'validMnemonic', 'create', 'unlock', 'lock', 'revealSeed', 'changePassword',
     'removeWallet', 'setPrefs', 'overview', 'history', 'prepare', 'confirm', 'btcFees', 'addToken', 'removeToken', 'listTokens',
-    'addSeedAccount', 'addWatchAccount', 'setActive', 'renameAccount', 'removeAccount', 'swapAssets', 'swapEstimate', 'swapQuote', 'swapList'];
+    'addSeedAccount', 'addWatchAccount', 'setActive', 'renameAccount', 'removeAccount', 'swapAssets', 'swapRoutes', 'swapQuote', 'swapList'];
 
   ipcMain.handle('wallet', async (_e, method, args) => {
     if (!ALLOWED.includes(method)) return { ok: false, error: 'Ação não permitida.' };
@@ -89,6 +90,37 @@ app.whenReady().then(() => {
       return { ok: true, data: { version: rel.tag_name.replace(/^v/, ''), url: asset ? asset.browser_download_url : rel.html_url } };
     } catch { return { ok: true, data: null }; }
   });
+
+  // Gerador de endereço personalizado: um processo por núcleo (menos um, para o Mac não travar)
+  const vanity = { procs: [], tries: 0, start: 0, found: null, prefix: '', error: null };
+  const vanityStop = () => { for (const p of vanity.procs) { try { p.kill(); } catch { /* já saiu */ } } vanity.procs = []; };
+  app.on('before-quit', vanityStop);
+  ipcMain.handle('vanityStart', (_e, prefix) => {
+    prefix = String(prefix || '').toLowerCase().replace(/^0x/, '');
+    if (!/^[0-9a-f]{1,7}$/.test(prefix)) return { ok: false, error: 'Use só 0–9 e a–f, até 7 caracteres.' };
+    vanityStop();
+    Object.assign(vanity, { tries: 0, start: Date.now(), found: null, prefix, error: null });
+    const n = Math.max(1, os.cpus().length - 1);
+    for (let i = 0; i < n; i++) {
+      const p = utilityProcess.fork(path.join(__dirname, 'vanity-worker.js'), [], { serviceName: 'Carteira - gerador' });
+      p.on('message', (m) => {
+        if (m.type === 'progress') vanity.tries += m.n;
+        else if (m.type === 'found' && !vanity.found) { vanity.found = { phrase: m.phrase, address: m.address }; vanityStop(); }
+        else if (m.type === 'error') { vanity.error = m.message; vanityStop(); }
+      });
+      p.postMessage({ type: 'start', prefix });
+      vanity.procs.push(p);
+    }
+    return { ok: true, data: { workers: n } };
+  });
+  ipcMain.handle('vanityStatus', () => {
+    const secs = (Date.now() - vanity.start) / 1000;
+    return { ok: true, data: { running: vanity.procs.length > 0, tries: vanity.tries, rate: secs > 1 ? vanity.tries / secs : 0, secs,
+      address: vanity.found?.address || null, prefix: vanity.prefix, error: vanity.error, workers: vanity.procs.length } };
+  });
+  // entrega a frase uma vez só e apaga da memória do gerador
+  ipcMain.handle('vanityTake', () => { const f = vanity.found; vanity.found = null; return { ok: true, data: f }; });
+  ipcMain.handle('vanityStop', () => { vanityStop(); return { ok: true }; });
 
   ipcMain.handle('appVersion', () => ({ ok: true, data: app.getVersion() }));
 

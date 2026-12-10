@@ -136,10 +136,11 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok -', name); };
   });
 
   // ---------- trocas com rede simulada ----------
-  const POOLS = [{ asset: 'BTC.BTC', status: 'Available' }, { asset: 'BSC.BNB', status: 'Available' },
-    { asset: 'BSC.USDT-0X55D398326F99059FF775485246999027B3197955', status: 'Available' }, { asset: 'AVAX.AVAX', status: 'Available' }];
+  const { DEX } = require('../src/networks');
   const addr0 = 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu';
-  let broadcast = null, lastQuote = '';
+  const ME = '0x9858EfFD232B4033E47d90003D41EC34EcaEda94';
+  const USDT_BSC = '0x55d398326f99059fF775485246999027B3197955';
+  let broadcast = null, lastQuote = '', nearBody = null;
   w._btc = async (p, o) => {
     if (o?.method === 'POST') { broadcast = o.body; return 'ff'.repeat(32); }
     if (p === '/v1/fees/recommended') return { hourFee: 2, halfHourFee: 4, fastestFee: 8 };
@@ -149,21 +150,32 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok -', name); };
   };
   const VAULT_BTC = 'bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g';
   w._thor = async (p) => {
-    if (p === '/thorchain/pools') return POOLS;
+    if (p === '/thorchain/pools') return [{ asset: 'BTC.BTC', status: 'Available' }, { asset: 'BSC.BNB', status: 'Available' },
+      { asset: 'BSC.USDT-0X55D398326F99059FF775485246999027B3197955', status: 'Available' }, { asset: 'AVAX.AVAX', status: 'Available' }];
     lastQuote = p;
     const toBtc = p.includes('to_asset=BTC.BTC');
     return { inbound_address: p.includes('from_asset=BTC.BTC') ? VAULT_BTC : '0x1111111111111111111111111111111111111111',
-      router: '0x2222222222222222222222222222222222222222', memo: toBtc ? '=:b:bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu:0/1/0' : '=:BSC.BNB:0x9858EfFD232B4033E47d90003D41EC34EcaEda94:0/1/0',
+      router: '0x2222222222222222222222222222222222222222', memo: toBtc ? '=:b:' + addr0 + ':0/1/0' : '=:BSC.BNB:' + ME + ':0/1/0',
       expected_amount_out: '1234567', fees: { total: '1000' }, total_swap_seconds: 900, expiry: 1999999999, recommended_min_amount_in: '10000' };
   };
+  w._near = async (p, body) => {
+    if (p === '/tokens') return [{ assetId: 'nep141:btc.omft.near', blockchain: 'btc', symbol: 'BTC', decimals: 8 },
+      { assetId: 'nep141:bsc.omft.near', blockchain: 'bsc', symbol: 'BNB', decimals: 18 },
+      { assetId: 'nep141:bsc-usdt', blockchain: 'bsc', symbol: 'USDT', decimals: 18, contractAddress: USDT_BSC.toLowerCase() }];
+    nearBody = body;
+    return { quote: { depositAddress: body.dry ? undefined : (body.originAsset.includes('btc') ? 'bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq' : '0x3333333333333333333333333333333333333333'), amountIn: body.amount,
+      amountOut: '7000000000000000000', minAmountOut: '6930000000000000000', timeEstimate: 60 } };
+  };
 
-  await t('Lista de pares: só redes e tokens que a carteira conhece', async () => {
+  await t('Lista de ativos para troca usa ids próprios (rede:token)', async () => {
     const a = await w.swapAssets();
-    assert.deepStrictEqual(a.map((x) => x.asset), ['BTC.BTC', 'BSC.BNB', 'BSC.USDT-0X55D398326F99059FF775485246999027B3197955']);
+    assert(a.some((x) => x.asset === 'bitcoin:native'));
+    assert(a.some((x) => x.asset === 'bsc:' + USDT_BSC.toLowerCase()));
+    assert(a.some((x) => x.asset === 'polygon:native' && x.sym === 'POL'));
   });
 
-  await t('Troca BTC → BNB: depósito no cofre + memo OP_RETURN + troco', async () => {
-    const q = await w.swapQuote({ from: 'BTC.BTC', to: 'BSC.BNB', amount: '0,001', speed: 1 });
+  await t('THORChain BTC → BNB: depósito no cofre + memo OP_RETURN + troco', async () => {
+    const q = await w.swapQuote({ from: 'bitcoin:native', to: 'bsc:native', amount: '0,001', speed: 1, provider: 'thorchain' });
     assert(lastQuote.includes('amount=100000') && lastQuote.includes('liquidity_tolerance_bps=100') && lastQuote.includes('destination=0x9858'));
     assert.strictEqual(q.expectedOut, '0.01234567');
     const r = await w.confirm(q.id);
@@ -171,48 +183,126 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok -', name); };
     const tx = bitcoin.Transaction.fromHex(broadcast);
     assert.strictEqual(bitcoin.address.fromOutputScript(tx.outs[0].script), VAULT_BTC);
     assert.strictEqual(tx.outs[0].value, 100000);
-    assert.strictEqual(bitcoin.script.decompile(tx.outs[1].script)[1].toString(), '=:BSC.BNB:0x9858EfFD232B4033E47d90003D41EC34EcaEda94:0/1/0');
-    assert.strictEqual(tx.outs[1].value, 0);
+    assert.strictEqual(bitcoin.script.decompile(tx.outs[1].script)[1].toString(), '=:BSC.BNB:' + ME + ':0/1/0');
     assert(tx.outs[2].value > 90000 && tx.outs[2].value < 100000, 'troco volta para a carteira');
-    assert.strictEqual(w.cfg.swaps[0].status, 'pending');
+    assert.strictEqual(w.cfg.swaps[0].provider, 'thorchain');
   });
 
-  await t('Troca abaixo do mínimo é recusada antes de enviar', async () => {
-    await assert.rejects(() => w.swapQuote({ from: 'BTC.BTC', to: 'BSC.BNB', amount: '0.00005' }), /mínimo/);
+  await t('THORChain abaixo do mínimo é recusado antes de enviar', async () => {
+    await assert.rejects(() => w.swapQuote({ from: 'bitcoin:native', to: 'bsc:native', amount: '0.00005', provider: 'thorchain' }), /mínimo/);
   });
 
-  await t('Troca USDT (BSC) → BTC: aprovação + depósito no router', async () => {
-    const iface = new ethers.Interface(['function balanceOf(address) view returns (uint256)', 'function allowance(address,address) view returns (uint256)']);
-    const fake = {
-      getBalance: async () => ethers.parseEther('1'), getTransactionCount: async () => 7,
-      estimateGas: async () => 100000n, send: async (m) => (m === 'eth_gasPrice' ? '0x3b9aca00' : '0x0'),
-      getBlock: async () => ({ baseFeePerGas: 1n }),
-      call: async (tx) => (tx.data.startsWith(iface.getFunction('balanceOf').selector)
-        ? iface.encodeFunctionResult('balanceOf', [ethers.parseUnits('500', 18)]) : iface.encodeFunctionResult('allowance', [0n])),
-    };
-    w._rpc = async (k, fn) => fn(fake);
-    const q = await w.swapQuote({ from: 'BSC.USDT-0X55D398326F99059FF775485246999027B3197955', to: 'BTC.BTC', amount: '100', speed: 1 });
-    assert(lastQuote.includes('amount=10000000000') && lastQuote.includes('destination=bc1q'));
-    assert.strictEqual(q.approve, true);
+  await t('NEAR Intents BTC → USDT: envio simples ao endereço de depósito, reembolso para a carteira', async () => {
+    const q = await w.swapQuote({ from: 'bitcoin:native', to: 'bsc:' + USDT_BSC.toLowerCase(), amount: '0.001', speed: 1, provider: 'near' });
+    assert.strictEqual(nearBody.dry, false);
+    assert.strictEqual(nearBody.amount, '100000');
+    assert.strictEqual(nearBody.recipient, ME);
+    assert(nearBody.refundTo.startsWith('bc1q'));
+    assert.strictEqual(q.expectedOut, '7');
+    await w.confirm(q.id);
+    const tx = bitcoin.Transaction.fromHex(broadcast);
+    assert.strictEqual(bitcoin.address.fromOutputScript(tx.outs[0].script), q.depositAddress);
+    assert.strictEqual(tx.outs[0].value, 100000);
+    assert.strictEqual(tx.outs.length, 2, 'sem OP_RETURN: só depósito + troco');
+    assert.strictEqual(w.cfg.swaps[0].provider, 'near');
+  });
+
+  // provedor EVM simulado: responde saldo, permissão, cotações da Uniswap e da PancakeSwap
+  const erc = new ethers.Interface(['function balanceOf(address) view returns (uint256)', 'function allowance(address,address) view returns (uint256)']);
+  const uq = new ethers.Interface(['function quoteExactInputSingle((address,address,uint256,uint24,uint160)) returns (uint256,uint160,uint32,uint256)',
+    'function quoteExactInput(bytes,uint256) returns (uint256,uint160[],uint32[],uint256)', 'function WETH9() view returns (address)']);
+  const v2 = new ethers.Interface(['function getAmountsOut(uint256,address[]) view returns (uint256[])', 'function WETH() view returns (address)']);
+  const sel = (i, f) => i.getFunction(f).selector;
+  let fakeWrapped = DEX.uniswap.nets.bsc.wrapped;
+  const fake = {
+    getBalance: async () => ethers.parseEther('5'), getTransactionCount: async () => 7,
+    estimateGas: async () => 100000n, send: async (m) => (m === 'eth_gasPrice' ? '0x3b9aca00' : '0x0'),
+    getBlock: async () => ({ baseFeePerGas: 1n }),
+    call: async (tx) => {
+      const d = tx.data;
+      if (d.startsWith(sel(erc, 'balanceOf'))) return erc.encodeFunctionResult('balanceOf', [ethers.parseUnits('500', 18)]);
+      if (d.startsWith(sel(erc, 'allowance'))) return erc.encodeFunctionResult('allowance', [0n]);
+      if (d.startsWith(sel(uq, 'WETH9'))) return uq.encodeFunctionResult('WETH9', [fakeWrapped]);
+      if (d.startsWith(sel(uq, 'quoteExactInputSingle'))) {
+        const fee = Number(uq.decodeFunctionData('quoteExactInputSingle', d)[0][3]);
+        return uq.encodeFunctionResult('quoteExactInputSingle', [fee === 500 ? 650n * 10n ** 18n : 600n * 10n ** 18n, 0n, 0, 0n]);
+      }
+      if (d.startsWith(sel(uq, 'quoteExactInput'))) return uq.encodeFunctionResult('quoteExactInput', [100n, [], [], 0n]);
+      if (d.startsWith(sel(v2, 'WETH'))) return v2.encodeFunctionResult('WETH', [fakeWrapped]);
+      if (d.startsWith(sel(v2, 'getAmountsOut'))) { const [amt, path] = v2.decodeFunctionData('getAmountsOut', d); return v2.encodeFunctionResult('getAmountsOut', [[amt, ...path.slice(1).map(() => 660n * 10n ** 18n)]]); }
+      throw new Error('chamada inesperada ' + d.slice(0, 10));
+    },
+  };
+  w._rpc = async (k, fn) => fn(fake);
+
+  await t('Rotas: compara provedores e ordena do melhor para o pior', async () => {
+    const r = await w.swapRoutes({ from: 'bsc:native', to: 'bsc:' + USDT_BSC.toLowerCase(), amount: '1' });
+    const names = r.routes.map((x) => x.provider);
+    assert.deepStrictEqual(names, ['pancake', 'uniswap', 'near', 'thorchain']); // 660 > 650 > 7 > 0,0123 USDT
+    assert.strictEqual(r.routes[0].diffPct, 0);
+    assert(r.routes[2].diffPct > 0);
+  });
+
+  await t('PancakeSwap BNB → USDT: swapExactETHForTokens com proteção de 0,5%', async () => {
+    const q = await w.swapQuote({ from: 'bsc:native', to: 'bsc:' + USDT_BSC.toLowerCase(), amount: '1', provider: 'pancake' });
     const p = w.prepared.get(q.id);
-    assert.strictEqual(p.txs.length, 2);
-    assert.strictEqual(p.txs[0].to, '0x55d398326f99059fF775485246999027B3197955');
-    assert.deepStrictEqual([p.txs[0].nonce, p.txs[1].nonce], [7, 8]);
-    const dep = new ethers.Interface(['function depositWithExpiry(address,address,uint256,string,uint256)']).decodeFunctionData('depositWithExpiry', p.txs[1].data);
-    assert.strictEqual(dep[0], '0x1111111111111111111111111111111111111111');
-    assert.strictEqual(dep[2], ethers.parseUnits('100', 18));
-    assert(dep[3].startsWith('=:b:bc1q'));
-    assert.strictEqual(p.txs[1].to, '0x2222222222222222222222222222222222222222');
-    await assert.rejects(() => w.swapQuote({ from: 'BSC.USDT-0X55D398326F99059FF775485246999027B3197955', to: 'BTC.BTC', amount: '9999' }), /insuficiente/);
+    assert.strictEqual(p.txs.length, 1);
+    assert.strictEqual(p.txs[0].to, DEX.pancake.nets.bsc.router);
+    assert.strictEqual(p.txs[0].value, ethers.parseEther('1'));
+    const d = new ethers.Interface(['function swapExactETHForTokens(uint256,address[],address,uint256)']).decodeFunctionData('swapExactETHForTokens', p.txs[0].data);
+    assert.strictEqual(d[0], (660n * 10n ** 18n * 9950n) / 10000n);
+    assert.strictEqual(d[2], ME);
+  });
+
+  await t('Uniswap USDT → BNB: aprova, troca para o router e desembrulha para a carteira', async () => {
+    const q = await w.swapQuote({ from: 'bsc:' + USDT_BSC.toLowerCase(), to: 'bsc:native', amount: '100', provider: 'uniswap' });
+    const p = w.prepared.get(q.id);
+    assert.strictEqual(p.txs.length, 2, 'aprovação + troca');
+    assert.strictEqual(p.txs[1].to, DEX.uniswap.nets.bsc.router);
+    const ifc = new ethers.Interface(['function multicall(uint256,bytes[])', 'function exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))', 'function unwrapWETH9(uint256,address)']);
+    const [, calls] = ifc.decodeFunctionData('multicall', p.txs[1].data);
+    const sw = ifc.decodeFunctionData('exactInputSingle', calls[0])[0];
+    assert.strictEqual(Number(sw[2]), 500, 'escolhe a faixa de taxa com melhor cotação');
+    assert.strictEqual(sw[3], '0x0000000000000000000000000000000000000002');
+    const un = ifc.decodeFunctionData('unwrapWETH9', calls[1]);
+    assert.strictEqual(un[1], ME);
+    assert.strictEqual(un[0], sw[5]);
+  });
+
+  await t('Troca cancelada se o contrato da DEX não confere na blockchain', async () => {
+    fakeWrapped = '0x000000000000000000000000000000000000dEaD';
+    await assert.rejects(() => w.swapQuote({ from: 'bsc:native', to: 'bsc:' + USDT_BSC.toLowerCase(), amount: '1', provider: 'pancake' }), /segurança/);
+    fakeWrapped = DEX.uniswap.nets.bsc.wrapped;
+  });
+
+  await t('Contratos das DEX com checksum EIP-55 válido', () => {
+    for (const n of Object.values(DEX.uniswap.nets)) for (const a of [n.quoter, n.router, n.wrapped]) assert.strictEqual(ethers.getAddress(a), a);
+    for (const n of Object.values(DEX.pancake.nets)) for (const a of [n.router, n.wrapped]) assert.strictEqual(ethers.getAddress(a), a);
   });
 
   await t('Carteira só de visualização não troca nem envia', async () => {
     const watch = w.status().accounts.find((a) => a.type === 'watch');
     w.setActive(watch.id);
-    await assert.rejects(() => w.swapQuote({ from: 'BTC.BTC', to: 'BSC.BNB', amount: '0.001' }), /visualização/);
-    await assert.rejects(() => w.prepare({ net: 'bsc', to: '0x9858EfFD232B4033E47d90003D41EC34EcaEda94', amount: '1' }), /visualização/);
+    await assert.rejects(() => w.swapQuote({ from: 'bitcoin:native', to: 'bsc:native', amount: '0.001', provider: 'thorchain' }), /visualização/);
+    await assert.rejects(() => w.prepare({ net: 'bsc', to: ME, amount: '1' }), /visualização/);
     w.setActive('main');
   });
+
+  await t('Gerador de endereço: acha o prefixo e a frase gera exatamente esse endereço', () => new Promise((ok, bad) => {
+    const p = require('child_process').fork(path.join(__dirname, '..', 'src', 'vanity-worker.js'));
+    const timer = setTimeout(() => { p.kill(); bad(new Error('demorou demais')); }, 60000);
+    p.on('message', (m) => {
+      if (m.type !== 'found') return;
+      clearTimeout(timer); p.kill();
+      try {
+        assert(m.address.toLowerCase().startsWith('0xca'));
+        assert.strictEqual(ethers.HDNodeWallet.fromPhrase(m.phrase, undefined, "m/44'/60'/0'/0/0").address, m.address);
+        assert(ethers.Mnemonic.isValidMnemonic(m.phrase));
+        ok();
+      } catch (e) { bad(e); }
+    });
+    p.send({ type: 'start', prefix: 'ca' });
+  }));
 
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(`\n${n} testes passaram`);
