@@ -494,7 +494,7 @@ function accountsDlg() {
     <p class="sm mut" style="margin:2px 0 10px">Todos saem da mesma frase secreta. Trocar não move dinheiro.</p>
     ${shown.map((x) => `<div class="ad ${x.i === A.idx ? 'on' : ''}"><button class="adb" data-act="addr-use" data-i="${x.i}"><span class="ic">${x.i + 1}</span><span style="flex:1;text-align:left;min-width:0"><span style="display:block;font-weight:500">${esc(x.name || 'Endereço ' + (x.i + 1))}${x.hidden ? ' <span class="tag">Oculto</span>' : ''}</span><span class="sm mut ell">${esc(short(x.evm))} · ${esc(short(x.btc))} · ${esc(short(x.sol))}</span></span>
       <span class="r sm">${x.brl != null ? hide(brlShort(x.brl)) : '<span class="mut">—</span>'}${x.i === A.idx ? '<span style="display:block;color:var(--up)"><i class="ti ti-check"></i> em uso</span>' : ''}</span></button>
-      <span class="adx"><button class="btn ico" data-act="addr-name" data-i="${x.i}" aria-label="Dar nome"><i class="ti ti-pencil"></i></button>${x.i !== A.idx ? `<button class="btn ico" data-act="addr-hide" data-i="${x.i}" data-h="${x.hidden ? '' : '1'}" aria-label="${x.hidden ? 'Mostrar' : 'Ocultar'}"><i class="ti ${x.hidden ? 'ti-eye' : 'ti-eye-off'}"></i></button>` : ''}</span></div>`).join('')}
+      <span class="adx"><button class="btn ico" data-act="addr-name" data-i="${x.i}" aria-label="Dar nome"><i class="ti ti-pencil"></i></button>${x.hidden ? `<button class="btn ico" data-act="addr-hide" data-i="${x.i}" data-h="" aria-label="Mostrar"><i class="ti ti-eye"></i></button>` : ''}${x.i !== 0 ? `<button class="btn ico" data-act="addr-rm" data-i="${x.i}" aria-label="Apagar"><i class="ti ti-trash"></i></button>` : ''}</span></div>`).join('')}
     <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">${A.canAdd ? '<button class="btn" data-act="addr-new"><i class="ti ti-plus"></i>Novo endereço</button>' : ''}${nHidden ? `<button class="btn" data-act="addr-showh">${S.showHidden ? 'Esconder ocultos' : `Ver ocultos (${nHidden})`}</button>` : ''}</div></div>` : '';
   const many = S.st.accounts.length > 1 || !addr;
   return `<div class="ov"><div class="dlg gl" style="text-align:left">${addr}
@@ -738,6 +738,20 @@ const actions = {
   accounts: () => openAccounts(),
   'addr-use': async (el) => { const i = Number(el.dataset.i); if (S.addrs && i === S.addrs.idx) { S.ov = ''; return draw(); } addrChanged(await call('useAddress', i)); },
   'addr-new': async () => { await call('newAddress'); addrChanged(await call('status'), true); },
+  'addr-rm': (el) => {
+    const x = S.addrs.list.find((y) => y.i === Number(el.dataset.i));
+    const nm = esc(x.name || 'Endereço ' + (x.i + 1));
+    const bal = x.brl == null ? '<p class="warn"><i class="ti ti-alert-triangle"></i> O saldo deste endereço ainda não foi conferido. Use ele uma vez antes, ou confira depois criando de novo.</p>'
+      : x.brl > 0.01 ? `<p class="warn"><i class="ti ti-alert-triangle"></i> Este endereço tem ${brl(x.brl)}. O dinheiro não some: ele continua na sua frase secreta e volta ao criar um novo endereço, mas o ideal é enviar para outro antes.</p>`
+      : '<p class="sm mut">Sem saldo. Ele sai só da lista; se criar um novo endereço depois, esse número volta.</p>';
+    S.ov = `<div class="ov"><div class="dlg gl"><h2>Apagar ${nm}?</h2>${bal}<div class="err" id="err2"></div>
+      <div style="display:flex;gap:8px"><button class="btn" data-act="accounts" style="flex:1">Cancelar</button><button class="btn pri" data-act="addr-rm-go" data-i="${x.i}" style="flex:1">Apagar</button></div></div></div>`;
+    draw();
+  },
+  'addr-rm-go': async (el) => {
+    try { await addrChanged(await call('removeAddress', Number(el.dataset.i)), true); }
+    catch (e) { showErr('err2', e.message); }
+  },
   'addr-showh': () => { S.showHidden = !S.showHidden; S.ov = accountsDlg(); draw(); },
   'addr-hide': async (el) => { try { S.addrs = await call('hideAddress', Number(el.dataset.i), !!el.dataset.h); } catch { return; } S.ov = accountsDlg(); draw(); },
   'addr-name': (el) => {

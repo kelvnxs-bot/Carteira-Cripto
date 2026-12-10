@@ -149,11 +149,12 @@ app.whenReady().then(() => {
   const ALLOWED = ['status', 'newMnemonic', 'validMnemonic', 'create', 'unlock', 'lock', 'revealSeed', 'changePassword',
     'removeWallet', 'setPrefs', 'overview', 'history', 'prepare', 'confirm', 'btcFees', 'addToken', 'removeToken', 'listTokens',
     'addSeedAccount', 'addWatchAccount', 'setActive', 'renameAccount', 'removeAccount', 'swapAssets', 'swapRoutes', 'swapQuote', 'swapList',
-    'addresses', 'newAddress', 'useAddress', 'nameAddress', 'hideAddress'];
+    'addresses', 'newAddress', 'useAddress', 'nameAddress', 'hideAddress', 'removeAddress'];
 
   ipcMain.handle('wallet', async (_e, method, args) => {
     if (!ALLOWED.includes(method)) return { ok: false, error: 'Ação não permitida.' };
     try {
+      if (method === 'removeAddress') args = [args?.[0], undefined, [dca?.cfg?.destAddress].filter(Boolean)];
       return { ok: true, data: await wallet[method](...(Array.isArray(args) ? args : [])) };
     } catch (e) {
       console.error(method, e);

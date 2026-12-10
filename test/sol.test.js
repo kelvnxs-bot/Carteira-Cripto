@@ -131,3 +131,20 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok -', name); };
   w.useAddress(0);
   console.log((ok && w.status().evmAddress === '0x9858EfFD232B4033E47d90003D41EC34EcaEda94' ? 'ok' : 'not ok') + ' - Endereço 2 da mesma frase igual à MetaMask/Phantom; troca e volta');
 }
+
+// ---- Apagar endereço e remover carteira ----
+{
+  const os = require('os'), fs = require('fs'), path = require('path');
+  const { Wallet } = require('../src/wallet.js');
+  const w = new Wallet(fs.mkdtempSync(path.join(os.tmpdir(), 'wr')));
+  const ph = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+  w.create('senha-forte-123', { kind: 'import', phrase: ph, imported: true });
+  w.newAddress(); w.newAddress();
+  let blocked = false; try { w.removeAddress(1, undefined, ['0x6fac4d18c912343bf86fa7049364dd4e424ab9c0']); } catch { blocked = true; }
+  const st = w.removeAddress(2); let first = false; try { w.removeAddress(0); } catch { first = true; }
+  const back = w.newAddress().list.map((x) => x.i).join(',');
+  w.addSeedAccount('legal winner thank year wave sausage worth useful legal winner thank yellow', 'Outra');
+  const id = w.status().active; const after = w.removeAccount(id, 'senha-forte-123');
+  const ok = blocked && first && st.evmAddress === '0x9858EfFD232B4033E47d90003D41EC34EcaEda94' && back === '0,1,2' && after.accounts.length === 1;
+  console.log((ok ? 'ok' : 'not ok') + ' - Apaga endereço (protege o do robô e o Endereço 1), reaproveita o número, remove carteira');
+}

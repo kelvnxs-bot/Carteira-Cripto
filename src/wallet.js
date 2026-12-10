@@ -198,7 +198,7 @@ class Wallet {
     if (a.type !== 'seed') throw err('Carteiras só de visualização não geram endereços.');
     a.addrs ||= [{ i: 0 }];
     if (a.addrs.length >= 50) throw err('Limite de 50 endereços por carteira.');
-    const i = Math.max(...a.addrs.map((x) => x.i)) + 1;
+    let i = 1; while (a.addrs.some((x) => x.i === i)) i++; // reaproveita o primeiro número livre
     a.addrs.push({ i }); a.idx = i; this.prepared.clear();
     this._save(); this._load();
     return this.addresses(a.id);
@@ -220,6 +220,28 @@ class Wallet {
     if (!x) throw err('Endereço não encontrado.');
     x.name = String(name || '').trim().slice(0, 24);
     this._save(); return this.addresses(a.id);
+  }
+
+  // Apaga só da lista: o endereço continua saindo da mesma frase e volta ao criar um novo com o mesmo número
+  removeAddress(i, id, protect = []) {
+    this._unlocked();
+    const a = this._metaOf(id); i = Number(i);
+    if (a.type !== 'seed') throw err('Carteira só de visualização.');
+    if (i === 0) throw err('O Endereço 1 é o principal desta carteira e não pode ser apagado.');
+    const x = (a.addrs || []).find((y) => y.i === i);
+    if (!x) throw err('Endereço não encontrado.');
+    if (protect.length) {
+      const s = this._seedOf(a.id); const d = this._derive(a.id, s.phrase, i);
+      const key = `${a.id}#${i}`; const top = Math.max(0, this._bstate(key).lastUsed[0]) + 20;
+      const mine = new Set([d.evm.address, d.solAddress].map((v) => v.toLowerCase()));
+      for (let k = 0; k <= top; k++) mine.add(btcAddressOf(d.btcAcct, 0, k).toLowerCase());
+      if (protect.some((p) => p && mine.has(String(p).toLowerCase()))) throw err('O robô está sacando para este endereço. Troque o destino do robô antes de apagar.');
+    }
+    a.addrs = a.addrs.filter((y) => y.i !== i);
+    if ((a.idx || 0) === i) a.idx = 0;
+    const key = `${a.id}#${i}`; delete this.cfg.addrBrl[key]; delete this.cfg.btcState[key];
+    this.prepared.clear(); this._save(); this._load();
+    return this.status();
   }
 
   hideAddress(i, hidden, id) {
