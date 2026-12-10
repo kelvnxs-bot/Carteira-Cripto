@@ -49,6 +49,20 @@ const EVM = {
   },
 };
 
+// Solana: endereço igual ao do Phantom (m/44'/501'/0'/0')
+const SOL = {
+  key: 'solana', name: 'Solana', native: 'SOL', decimals: 9,
+  rpcs: ['https://api.mainnet-beta.solana.com', 'https://solana-rpc.publicnode.com'],
+  explorer: 'https://solscan.io',
+  path: "m/44'/501'/0'/0'",
+  tokens: [
+    { symbol: 'USDC', address: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', decimals: 6 },
+    { symbol: 'USDT', address: 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', decimals: 6 },
+  ],
+  wsol: 'So11111111111111111111111111111111111111112',
+  jupiter: { free: 'https://lite-api.jup.ag/swap/v1', keyed: 'https://api.jup.ag/swap/v1' },
+};
+
 const BTC = {
   key: 'bitcoin', name: 'Bitcoin', native: 'BTC', decimals: 8,
   apis: ['https://mempool.space/api', 'https://blockstream.info/api'],
@@ -58,7 +72,7 @@ const BTC = {
 // Símbolo -> id no CoinGecko (preço em R$)
 const PRICE_IDS = {
   BTC: 'bitcoin', BTCB: 'bitcoin', ETH: 'ethereum', BNB: 'binancecoin',
-  POL: 'polygon-ecosystem-token', USDT: 'tether', USDC: 'usd-coin',
+  POL: 'polygon-ecosystem-token', USDT: 'tether', USDC: 'usd-coin', SOL: 'solana',
 };
 
 // Trocas entre redes pelo THORChain (sem custódia)
@@ -73,7 +87,7 @@ const THOR = {
 // NEAR Intents (1Click API): cotação de vários market makers, depósito simples
 const NEAR = {
   api: 'https://1click.chaindefuser.com/v0',
-  chains: { bitcoin: 'btc', bsc: 'bsc', ethereum: 'eth', arbitrum: 'arb', base: 'base', polygon: 'pol' },
+  chains: { bitcoin: 'btc', bsc: 'bsc', ethereum: 'eth', arbitrum: 'arb', base: 'base', polygon: 'pol', solana: 'sol' },
   slippageBps: 100,
   explorer: 'https://explorer.near-intents.org/transactions',
 };
@@ -96,4 +110,4 @@ const DEX = {
   },
 };
 
-module.exports = { EVM, BTC, PRICE_IDS, THOR, NEAR, DEX };
+module.exports = { EVM, BTC, SOL, PRICE_IDS, THOR, NEAR, DEX };

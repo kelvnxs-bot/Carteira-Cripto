@@ -9,23 +9,26 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/test.js && node test/dca.test.js",
+    "test": "node test/test.js && node test/dca.test.js && node test/sol.test.js",
     "dist:mac": "electron-builder --mac dmg --arm64 --publish never && electron-builder --mac dmg --x64 --publish never",
     "dist:win": "electron-builder --win --publish never"
   },
   "dependencies": {
     "@bitcoinerlab/secp256k1": "^1.2.0",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0",
     "@tabler/icons-webfont": "^3.19.0",
     "bip32": "^4.0.0",
     "bitcoinjs-lib": "^6.1.10",
     "bs58check": "^3.0.1",
     "ecpair": "^2.1.0",
+    "ed25519-hd-key": "^1.3.0",
     "ethers": "^6.17.0",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "electron": "^33.4.11",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.kelvin.carteira",
@@ -70,6 +73,12 @@
       "perMachine": false,
       "createDesktopShortcut": true,
       "shortcutName": "Carteira"
+    },
+    "npmRebuild": false
+  },
+  "overrides": {
+    "rpc-websockets": {
+      "uuid": "11.1.1"
     }
   }
 }

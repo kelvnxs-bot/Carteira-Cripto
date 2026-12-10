@@ -14,7 +14,7 @@ let win, wallet, dca, tray, blocker = null;
 let startHidden = process.argv.includes('--hidden');
 const EXPLORERS = ['mempool.space', 'blockstream.info', 'bscscan.com', 'etherscan.io', 'arbiscan.io', 'basescan.org',
   'polygonscan.com', 'eth.blockscout.com', 'base.blockscout.com', 'arbitrum.blockscout.com', 'polygon.blockscout.com',
-  'runescan.io', 'github.com', 'explorer.near-intents.org', 'www.binance.com'];
+  'runescan.io', 'github.com', 'explorer.near-intents.org', 'www.binance.com', 'solscan.io'];
 const REPO = 'kelvnxs-bot/Carteira-Cripto';
 
 function createWindow() {
@@ -87,6 +87,7 @@ app.whenReady().then(() => {
     if (!on && blocker !== null) { powerSaveBlocker.stop(blocker); blocker = null; }
     updateTray();
   };
+  dca.onStep = (step) => { try { if (win && !win.isDestroyed()) win.webContents.send('dcaStep', step); } catch { /* janela fechada */ } };
   if (dca.cfg.enabled && dca.hasKeys()) dca.start();
   syncRunning();
   setInterval(updateTray, 60000);
@@ -97,7 +98,7 @@ app.whenReady().then(() => {
       if (method === 'destinations') return { ok: true, data: wallet.dcaDestinations() };
       if (method === 'setConfig') {
         const dests = wallet.dcaDestinations();
-        const allowed = dests.flatMap((d) => [d.evm, d.btc]).filter(Boolean);
+        const allowed = dests.flatMap((d) => [d.evm, d.btc, d.sol]).filter(Boolean);
         const data = await dca.setConfig(args[0], allowed);
         app.setLoginItemSettings({ openAtLogin: !!dca.cfg.launchAtLogin, openAsHidden: true, args: ['--hidden'] });
         return { ok: true, data };
@@ -139,7 +140,7 @@ app.whenReady().then(() => {
     try {
       const st = wallet.status();
       if (!st.unlocked) throw new Error('Carteira bloqueada.');
-      const address = net === 'bitcoin' ? wallet.btcReceiveAddress() : st.evmAddress;
+      const address = net === 'bitcoin' ? wallet.btcReceiveAddress() : net === 'solana' ? st.solAddress : st.evmAddress;
       if (!address) throw new Error(net === 'bitcoin' ? 'Esta carteira não tem endereço Bitcoin.' : 'Esta carteira não tem endereço EVM.');
       const svg = await QRCode.toString(address, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } });
       return { ok: true, data: { address, svg } };

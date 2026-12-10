@@ -7,10 +7,13 @@ const ASSETS = {
   ETH: { symbol: 'ETHBRL', nets: { arbitrum: 'ARBITRUM', base: 'BASE', ethereum: 'ETH' } },
   BNB: { symbol: 'BNBBRL', nets: { bsc: 'BSC' } },
   USDT: { symbol: 'USDTBRL', nets: { bsc: 'BSC', arbitrum: 'ARBITRUM', polygon: 'MATIC', ethereum: 'ETH' } },
+  SOL: { symbol: 'SOLBRL', nets: { solana: 'SOL' } },
 };
 const EVERY = [15, 60, 240, 1440];
+const TX_URL = { bitcoin: 'https://mempool.space/tx/', bsc: 'https://bscscan.com/tx/', ethereum: 'https://etherscan.io/tx/', arbitrum: 'https://arbiscan.io/tx/',
+  base: 'https://basescan.org/tx/', polygon: 'https://polygonscan.com/tx/', solana: 'https://solscan.io/tx/' };
 const DEFAULTS = { enabled: false, asset: 'BTC', amount: 5, every: 60, destAcct: null, destNet: 'bitcoin', destAddress: null,
-  withdrawAt: 300, dipPct: 5, dipMult: 2, maxPrice: 0, monthlyCap: 0, launchAtLogin: false };
+  withdrawAt: 300, dipPct: 5, dipMult: 2, maxPrice: 0, monthlyCap: 0, launchAtLogin: false, notifyBuys: false };
 
 const friendly = (msg) => Object.assign(new Error(msg), { friendly: true });
 const floorTo = (x, step) => {
@@ -35,7 +38,10 @@ class Dca {
     this.cache = s.cache || {};       // último saldo/preço conhecido (para o painel)
     this.busy = false;
     this.timer = null;
+    this.step = null; // etapa atual, para mostrar ao vivo
   }
+
+  _step(name) { this.step = name ? { name, t: this.now() } : null; if (this.onStep) this.onStep(this.step); }
 
   _save() {
     this.log = this.log.slice(-3000);
@@ -137,7 +143,8 @@ class Dca {
   async tick() {
     if (!this.cfg.enabled || this.busy) return;
     if (this.now() < this.nextRun) {
-      if (this.now() - (this.cache.wdCheck || 0) > 10 * 60000) await this.refreshWithdrawals().catch(() => {});
+      const pend = this.log.some((x) => x.type === 'withdraw' && x.status === 'pending');
+      if (this.now() - (this.cache.wdCheck || 0) > (pend ? 2 : 10) * 60000) await this.refreshWithdrawals().catch(() => {});
       return;
     }
     await this.runOnce();
@@ -172,6 +179,7 @@ class Dca {
     try {
       const c = this._client();
       await c.syncTime().catch(() => {});
+      this._step('price');
       const price = await c.price(a.symbol);
       this.cache.price = price;
       if (cfg.maxPrice > 0 && price > cfg.maxPrice) {
@@ -187,9 +195,11 @@ class Dca {
         if (dip && this.monthSpent() + cfg.amount <= cfg.monthlyCap) { amount = cfg.amount; dip = false; }
         else { this.log.push({ t: this.now(), type: 'skip', msg: 'Limite do mês atingido' }); return; }
       }
+      this._step('balance');
       const brl = await c.balance('BRL');
       this.cache.brl = brl;
       if (brl < amount) { this._err(`Saldo em reais insuficiente na Binance (R$ ${brl.toFixed(2).replace('.', ',')}). Deposite via PIX.`, 'nobrl'); return; }
+      this._step('buy');
       const o = await c.marketBuy(a.symbol, amount);
       const qty = Number(o.executedQty || 0);
       const fee = (o.fills || []).filter((f) => f.commissionAsset === cfg.asset).reduce((s, f) => s + Number(f.commission), 0);
@@ -197,12 +207,14 @@ class Dca {
       this.cache.brl = brl - quote;
       this.log.push({ t: this.now(), type: 'buy', asset: cfg.asset, quote, qty: qty - fee, price: qty ? quote / qty : price, dip, orderId: o.orderId });
       this.lastError = null;
+      if (cfg.notifyBuys) this.notify('Robô DCA', `Comprado: R$ ${quote.toFixed(2).replace('.', ',')} em ${cfg.asset}${dip ? ' (compra em dobro na queda)' : ''}.`);
       await this.maybeWithdraw(false, price);
     } catch (e) {
       this._err(e.friendly ? e.message : `Falha na compra: ${String(e.message).slice(0, 120)}`, e.code ? 'api' + e.code : 'buy');
     } finally {
       this._schedule();
       this.busy = false;
+      this._step(null);
       this._save();
     }
   }
@@ -231,6 +243,7 @@ class Dca {
       return null;
     }
     const id = `carteira-${this.now()}`;
+    this._step('withdraw');
     const r = await c.withdraw({ coin: cfg.asset, network: code, address: cfg.destAddress, amount, id });
     const w = { t: this.now(), type: 'withdraw', asset: cfg.asset, qty: amount, fee, net: cfg.destNet, address: cfg.destAddress, id: r.id, status: 'pending' };
     this.log.push(w);
@@ -243,7 +256,7 @@ class Dca {
   async withdrawNow() {
     this.busy = true;
     try { const w = await this.maybeWithdraw(true); return w; }
-    finally { this.busy = false; this._save(); }
+    finally { this.busy = false; this._step(null); this._save(); }
   }
 
   async refreshWithdrawals() {
@@ -254,7 +267,8 @@ class Dca {
     for (const w of pend) {
       const h = hist.find((x) => x.id === w.id);
       if (!h) continue;
-      if (h.status === 6) { w.status = 'done'; w.txId = h.txId; }
+      if (h.status === 6) { w.status = 'done'; w.txId = h.txId; if (h.txId && TX_URL[w.net]) w.url = TX_URL[w.net] + h.txId; }
+      else if (h.status === 4 || h.status === 2) w.status = 'pending';
       else if ([1, 3, 5].includes(h.status)) { w.status = 'failed'; this._err(`A Binance recusou o saque de ${w.qty} ${w.asset}.`, 'wdfail'); }
     }
     this._save();
@@ -279,7 +293,7 @@ class Dca {
     const brl = this.cache.brl;
     return {
       cfg: this.cfg, hasKeys: this.hasKeys(), check: this.cache.check || null, markets: this.cache.markets || null,
-      running: this.cfg.enabled && !!this.timer, nextRun: this.nextRun, lastError: this.lastError,
+      running: this.cfg.enabled && !!this.timer, nextRun: this.nextRun, lastError: this.lastError, step: this.step, busy: this.busy,
       totals: { invested, qty, avg: qty ? invested / qty : 0, buys: buys.length, withdrawn, withdrawals: wds.length,
         monthSpent: this.monthSpent(), price: this.cache.price || 0, brl: brl ?? null, assetBal: this.cache.assetBal ?? null,
         brlLastsHours: brl != null && perBuy ? Math.floor(brl / perBuy) * this.cfg.every / 60 : null },

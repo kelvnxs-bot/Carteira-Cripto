@@ -10,7 +10,8 @@ const ecc = require('@bitcoinerlab/secp256k1');
 const { BIP32Factory } = require('bip32');
 const { ECPairFactory } = require('ecpair');
 const bs58check = require('bs58check');
-const { EVM, BTC, PRICE_IDS, THOR } = require('./networks');
+const { EVM, BTC, SOL, PRICE_IDS, THOR } = require('./networks');
+const solana = require('./solana');
 
 bitcoin.initEccLib(ecc);
 const bip32 = BIP32Factory(ecc);
@@ -30,7 +31,7 @@ const ROUTER = ['function depositWithExpiry(address vault,address asset,uint256 
 const SCRYPT = { N: 1 << 16, r: 8, p: 1, maxmem: 256 * 1024 * 1024 };
 const DUST = 546;
 
-const err = (msg) => Object.assign(new Error(msg), { friendly: true });
+function err(msg) { return Object.assign(new Error(msg), { friendly: true }); }
 
 async function getJSON(url, opts = {}) {
   const r = await fetch(url, { ...opts, signal: AbortSignal.timeout(20000) });
@@ -142,9 +143,10 @@ class Wallet {
         const s = seeds.get(meta.id);
         if (!s) continue;
         const k = deriveKeys(s.phrase);
-        this.accts.set(meta.id, { ...meta, evm: k.evm, evmAddress: k.evm.address, btcAcct: k.btcAcct });
+        const solKp = solana.deriveSol(s.phrase);
+        this.accts.set(meta.id, { ...meta, evm: k.evm, evmAddress: k.evm.address, btcAcct: k.btcAcct, solKp, solAddress: solKp.publicKey.toBase58() });
       } else {
-        this.accts.set(meta.id, { ...meta, evm: null, btcAcct: meta.zpub ? parseZpub(meta.zpub) : null, btcAddr: meta.btcAddr || null });
+        this.accts.set(meta.id, { ...meta, evm: null, btcAcct: meta.zpub ? parseZpub(meta.zpub) : null, btcAddr: meta.btcAddr || null, solKp: null, solAddress: meta.solAddress || null });
       }
     }
     if (!this.accts.has(this.cfg.active)) this.cfg.active = [...this.accts.keys()][0];
@@ -163,7 +165,7 @@ class Wallet {
     const cur = this.secrets ? this.accts.get(this.cfg.active) : null;
     return { exists: fs.existsSync(this.vaultFile), unlocked: !!this.secrets, prefs: this.cfg.prefs,
       active: this.cfg.active || null, accounts: this.accountsPublic(),
-      evmAddress: cur?.evmAddress || null, canSign: cur?.type === 'seed', hasBtc: !!(cur?.btcAcct || cur?.btcAddr) };
+      evmAddress: cur?.evmAddress || null, solAddress: cur?.solAddress || null, canSign: cur?.type === 'seed', hasBtc: !!(cur?.btcAcct || cur?.btcAddr) };
   }
 
   newMnemonic() { return ethers.Mnemonic.fromEntropy(crypto.randomBytes(16)).phrase; }
@@ -179,11 +181,13 @@ class Wallet {
     return { seed: { id, phrase }, meta: { id, name: String(name || 'Carteira').trim().slice(0, 40) || 'Carteira', type: 'seed', evmAddress: addr } };
   }
 
-  _watchMeta({ name, evm, btc }) {
+  _watchMeta({ name, evm, btc, sol }) {
     const meta = { id: newId(), name: String(name || 'Visualização').trim().slice(0, 40) || 'Visualização', type: 'watch' };
     evm = String(evm || '').trim();
     btc = String(btc || '').trim();
-    if (!evm && !btc) throw err('Informe um endereço EVM (0x…) e/ou Bitcoin.');
+    sol = String(sol || '').trim();
+    if (!evm && !btc && !sol) throw err('Informe pelo menos um endereço (EVM, Bitcoin ou Solana).');
+    if (sol) meta.solAddress = solana.parseSolAddress(sol, err).toBase58();
     if (evm) {
       if (!/^0x[0-9a-fA-F]{40}$/.test(evm)) throw err('Endereço EVM inválido.');
       try { meta.evmAddress = ethers.getAddress(evm); } catch { throw err('Endereço EVM inválido (letras maiúsculas/minúsculas não conferem).'); }
@@ -305,7 +309,7 @@ class Wallet {
   }
 
   setPrefs(p) {
-    for (const k of ['lockMin', 'theme', 'hide', 'etherscanKey', 'nearKey']) if (k in p) this.cfg.prefs[k] = p[k];
+    for (const k of ['lockMin', 'theme', 'hide', 'etherscanKey', 'nearKey', 'jupKey']) if (k in p) this.cfg.prefs[k] = p[k];
     this._save();
     return this.cfg.prefs;
   }
@@ -538,13 +542,14 @@ class Wallet {
       jobs.push(this.btcScan(ctx).then((s) => [{ sym: 'BTC', net: 'bitcoin', netName: 'Bitcoin', raw: BigInt(s.sats), decimals: 8, token: null }]));
     }
     if (ctx.evmAddress) for (const k of Object.keys(EVM)) { nets.push(k); jobs.push(this.evmBalances(k, ctx.evmAddress)); }
+    if (ctx.solAddress) { nets.push('solana'); jobs.push(this.solBalances(ctx.solAddress)); }
     const results = await Promise.allSettled(jobs);
     const pr = await prices;
     const assets = [], errors = [];
     results.forEach((r, i) => {
       if (r.status !== 'fulfilled') { errors.push(nets[i]); return; }
       for (const a of r.value) {
-        const isDefault = a.token === null || (EVM[a.net] && EVM[a.net].tokens.some((t) => t.address === a.token));
+        const isDefault = a.token === null || (EVM[a.net] && EVM[a.net].tokens.some((t) => t.address === a.token)) || (a.net === 'solana' && SOL.tokens.some((t) => t.address === a.token));
         if (a.raw === 0n && !isDefault) continue;
         const amount = fmtUnits(a.raw, a.decimals);
         const num = Number(amount);
@@ -553,7 +558,7 @@ class Wallet {
           brl: p ? num * p.brl : null, ch: p ? p.ch : null });
       }
     });
-    return { assets, errors, nets, evmAddress: ctx.evmAddress || null, btcAddress: this.btcReceiveAddress(ctx), prices: pr, watch: ctx.type === 'watch' };
+    return { assets, errors, nets, evmAddress: ctx.evmAddress || null, btcAddress: this.btcReceiveAddress(ctx), solAddress: ctx.solAddress || null, prices: pr, watch: ctx.type === 'watch' };
   }
 
   async _evmFees(key, speed) {
@@ -631,7 +636,7 @@ class Wallet {
     });
   }
 
-  async prepare(o) { return o.net === 'bitcoin' ? this.prepareBtc(o) : this.prepareEvm(o); }
+  async prepare(o) { return o.net === 'bitcoin' ? this.prepareBtc(o) : o.net === 'solana' ? this.prepareSol(o) : this.prepareEvm(o); }
 
   async confirm(id) {
     const p = this.prepared.get(id);
@@ -641,6 +646,7 @@ class Wallet {
     if (p.acct !== this.cfg.active) throw err('A carteira ativa mudou. Revise de novo.');
     let hash;
     if (p.net === 'bitcoin') hash = await this._sendBtc(p);
+    else if (p.net === 'solana') hash = await this._sendSol(p);
     else {
       const ctx = this._signer();
       for (let i = 0; i < p.txs.length; i++) {
@@ -661,7 +667,7 @@ class Wallet {
       this.cfg.swaps = this.cfg.swaps.slice(0, 100);
     }
     this._save();
-    const explorer = p.net === 'bitcoin' ? BTC.explorer : EVM[p.net].explorer;
+    const explorer = p.net === 'bitcoin' ? BTC.explorer : p.net === 'solana' ? SOL.explorer : EVM[p.net].explorer;
     return { hash, url: `${explorer}/tx/${hash}`, track: p.swap ? this._swapTrack({ ...p.swap, hash }) : null };
   }
 
@@ -712,8 +718,8 @@ class Wallet {
 
   async history() {
     const ctx = this._ctx();
-    const nets = [...(ctx.btcAcct || ctx.btcAddr ? ['bitcoin'] : []), ...(ctx.evmAddress ? Object.keys(EVM) : [])];
-    const r = await Promise.allSettled(nets.map((k) => (k === 'bitcoin' ? this.btcHistory(ctx) : this.evmHistory(k, ctx))));
+    const nets = [...(ctx.btcAcct || ctx.btcAddr ? ['bitcoin'] : []), ...(ctx.evmAddress ? Object.keys(EVM) : []), ...(ctx.solAddress ? ['solana'] : [])];
+    const r = await Promise.allSettled(nets.map((k) => (k === 'bitcoin' ? this.btcHistory(ctx) : k === 'solana' ? this.solHistory(ctx) : this.evmHistory(k, ctx))));
     const items = r.flatMap((x) => (x.status === 'fulfilled' ? x.value : []));
     items.sort((a, b) => (b.pending - a.pending) || b.time - a.time);
     return { items: items.slice(0, 100), errors: nets.filter((_, i) => r[i].status !== 'fulfilled'), bscNoKey: !this.cfg.prefs.etherscanKey && !!ctx.evmAddress };
@@ -724,12 +730,13 @@ class Wallet {
   // Endereços que podem receber saques do robô DCA (todas as carteiras, inclusive só de visualização)
   dcaDestinations() {
     this._unlocked();
-    return [...this.accts.values()].map((c) => ({ acct: c.id, name: c.name, type: c.type, evm: c.evmAddress || null,
+    return [...this.accts.values()].map((c) => ({ acct: c.id, name: c.name, type: c.type, evm: c.evmAddress || null, sol: c.solAddress || null,
       btc: c.btcAddr || (c.btcAcct ? btcAddressOf(c.btcAcct, 0, Math.max(0, this._bstate(c.id).lastUsed[0] + 1)) : null) }));
   }
 
 }
 
 require('./swap').install(Wallet, { err, getJSON, fmtUnits, parseAmt, ERC20, ROUTER, NET });
+solana.install(Wallet, { err, getJSON, fmtUnits, parseAmt });
 
 module.exports = { Wallet, encryptSeed, decryptSeed, deriveKeys, btcAddressOf, parseZpub, EVM, BTC };

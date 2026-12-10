@@ -1,8 +1,9 @@
 {
 const api = window.api;
-const NETS = [['bitcoin', 'Bitcoin'], ['bsc', 'BSC'], ['ethereum', 'Ethereum'], ['arbitrum', 'Arbitrum'], ['base', 'Base'], ['polygon', 'Polygon']];
+const NETS = [['bitcoin', 'Bitcoin'], ['bsc', 'BSC'], ['ethereum', 'Ethereum'], ['arbitrum', 'Arbitrum'], ['base', 'Base'], ['polygon', 'Polygon'], ['solana', 'Solana']];
+const EVM_NETS = NETS.filter(([k]) => k !== 'bitcoin' && k !== 'solana');
 const NETN = Object.fromEntries(NETS);
-const IC = { BTC: 'ti-currency-bitcoin', BTCB: 'ti-currency-bitcoin', ETH: 'ti-currency-ethereum', BNB: 'ti-hexagon', POL: 'ti-polygon', USDT: 'ti-coin', USDC: 'ti-coin' };
+const IC = { BTC: 'ti-currency-bitcoin', BTCB: 'ti-currency-bitcoin', ETH: 'ti-currency-ethereum', BNB: 'ti-hexagon', POL: 'ti-polygon', USDT: 'ti-coin', USDC: 'ti-coin', SOL: 'ti-currency-solana' };
 const NAV = [['home', 'ti-home', 'Início'], ['send', 'ti-arrow-up-right', 'Enviar'], ['recv', 'ti-arrow-down-left', 'Receber'],
   ['swap', 'ti-arrows-exchange', 'Trocar'], ['dca', 'ti-repeat', 'Robô'], ['hist', 'ti-history', 'Histórico'], ['cfg', 'ti-settings', 'Ajustes']];
 const blankSend = () => ({ i: -1, to: '', amt: '', max: false, speed: 1, busy: false, err: '' });
@@ -38,6 +39,7 @@ const pwFields = `<div class="f"><label for="pw1">Senha deste computador</label>
 const watchFields = `<div class="f"><label for="wname">Nome</label><input class="in" id="wname" placeholder="OneKey Pro" maxlength="40"></div>
   <div class="f"><label for="wevm">Endereço EVM (opcional)</label><input class="in mono" id="wevm" placeholder="0x…" spellcheck="false" autocomplete="off"></div>
   <div class="f"><label for="wbtc">Bitcoin: endereço bc1… ou chave zpub (opcional)</label><input class="in mono" id="wbtc" placeholder="bc1q… ou zpub…" spellcheck="false" autocomplete="off"></div>
+  <div class="f"><label for="wsol">Endereço Solana (opcional)</label><input class="in mono" id="wsol" placeholder="Ex.: HAgk14…" spellcheck="false" autocomplete="off"></div>
   <p class="sm mut" style="margin-top:-4px">A zpub mostra o saldo de todos os endereços Bitcoin da carteira. Na OneKey ela fica em Conta → Exportar chave pública.</p>`;
 const words = (ph) => `<div class="words">${ph.split(' ').map((w, i) => `<div><span>${i + 1}</span>${esc(w)}</div>`).join('')}</div>`;
 const pickAsk = () => { const a = []; while (a.length < 3) { const n = Math.floor(Math.random() * 12); if (!a.includes(n)) a.push(n); } return a.sort((x, y) => x - y); };
@@ -110,7 +112,7 @@ function home() {
     <button class="btn" style="height:26px;padding:0 8px" data-act="hide" aria-label="Ocultar saldo"><i class="ti ${S.st.prefs.hide ? 'ti-eye-off' : 'ti-eye'}"></i></button></div></div>
     <div class="tot">${hide(brl(tot))}</div><div class="sm" style="color:${ch >= 0 ? 'var(--up)' : 'var(--down)'}">${ch >= 0 ? '+' : ''}${ch.toFixed(2).replace('.', ',')}% em 24h</div>
     <div class="mini">${d.nets.includes('bitcoin') ? `<div class="mc" style="background:rgba(var(--btc),.09);border:1px solid rgba(var(--btc),.2)"><div class="sm mut">Bitcoin</div><div style="font-weight:600">${hide(amt(btcA.reduce((s, a) => s + a.num, 0), 'BTC') + ' BTC')}</div><div class="sm mut">${hide(brl(btcA.reduce((s, a) => s + (a.brl || 0), 0)))}</div></div>` : ''}
-    ${d.evmAddress ? `<div class="mc" style="background:rgba(var(--evm),.09);border:1px solid rgba(var(--evm),.2)"><div class="sm mut">Redes EVM</div><div style="font-weight:600">${hide(brl(evm.reduce((s, a) => s + (a.brl || 0), 0)))}</div><div class="sm mut">${new Set(evm.map((a) => a.net)).size} redes com saldo</div></div>` : ''}</div>
+    ${d.evmAddress || d.solAddress ? `<div class="mc" style="background:rgba(var(--evm),.09);border:1px solid rgba(var(--evm),.2)"><div class="sm mut">${d.solAddress && d.evmAddress ? 'EVM + Solana' : d.solAddress ? 'Solana' : 'Redes EVM'}</div><div style="font-weight:600">${hide(brl(evm.reduce((s, a) => s + (a.brl || 0), 0)))}</div><div class="sm mut">${new Set(evm.map((a) => a.net)).size} redes com saldo</div></div>` : ''}</div>
     <div class="acts">${acts.map(([v, i, t]) => `<button class="btn" data-v="${v}"><i class="ti ${i}"></i>${t}</button>`).join('')}</div></section>
   ${d.errors.length ? `<p class="warn" style="margin:10px 2px 0"><i class="ti ti-wifi-off"></i> Não consegui atualizar: ${d.errors.map((n) => NETN[n]).join(', ')}. <a href="#" data-act="refresh" style="color:inherit">Tentar de novo</a></p>` : ''}
   ${vis.length ? `<div class="chips">${nets.map((n) => `<button class="chip ${S.homeNet === n ? 'on' : ''}" data-hnet="${n}">${n === 'all' ? 'Todas' : NETN[n]}</button>`).join('')}</div>
@@ -135,14 +137,14 @@ function sendView() {
   const p = price(a.sym);
   return `<h2>Enviar</h2><div class="card gl">
   <div class="f"><label for="as">Ativo</label><select class="in" id="as">${list.map((x, i) => `<option value="${i}" ${i === s.i ? 'selected' : ''}>${esc(x.sym)} · ${esc(x.netName)} — saldo ${amt(x.amount, x.sym)}</option>`).join('')}</select></div>
-  <div class="f"><label for="to">Endereço de destino (${isB ? 'Bitcoin' : esc(a.netName)})</label><input class="in mono" id="to" placeholder="${isB ? 'bc1q…' : '0x…'}" value="${esc(s.to)}" autocomplete="off" spellcheck="false"></div>
+  <div class="f"><label for="to">Endereço de destino (${isB ? 'Bitcoin' : esc(a.netName)})</label><input class="in mono" id="to" placeholder="${isB ? 'bc1q…' : a.net === 'solana' ? 'Endereço Solana' : '0x…'}" value="${esc(s.to)}" autocomplete="off" spellcheck="false"></div>
   <div class="f"><label for="amt">Quantidade</label><div style="display:flex;gap:6px"><input class="in" id="amt" inputmode="decimal" placeholder="0,00" value="${s.max ? 'Tudo (' + amt(a.amount, a.sym) + ')' : esc(s.amt)}" ${s.max ? 'readonly' : ''}>
     <button class="btn ${s.max ? 'pri' : ''}" data-act="max" style="height:40px">Máx</button></div><span class="sm mut" id="amtbrl">${p ? '≈ ' + brl(n * p) : ''}</span></div>
   <div class="f"><label>Velocidade da taxa</label><div class="seg">${['Econômica', 'Normal', 'Rápida'].map((t, i) => `<button data-speed="${i}" class="${i === s.speed ? 'on' : ''}">${t}</button>`).join('')}</div>
     <span class="sm mut">O valor exato da taxa aparece na revisão.</span></div>
   <div class="err" id="err">${esc(s.err)}</div>
   <button class="btn pri" data-act="review" style="width:100%;height:38px" ${s.busy ? 'disabled' : ''}>${s.busy ? '<i class="ti ti-loader-2 spin"></i>Calculando…' : 'Revisar envio'}</button></div>
-  ${!isB && a.token ? `<p class="sm mut"><i class="ti ti-info-circle"></i> Para enviar ${esc(a.sym)} você precisa de um pouco de ${a.net === 'bsc' ? 'BNB' : a.net === 'polygon' ? 'POL' : 'ETH'} na rede ${esc(a.netName)} para a taxa.</p>` : ''}`;
+  ${!isB && a.token ? `<p class="sm mut"><i class="ti ti-info-circle"></i> Para enviar ${esc(a.sym)} você precisa de um pouco de ${a.net === 'bsc' ? 'BNB' : a.net === 'polygon' ? 'POL' : a.net === 'solana' ? 'SOL' : 'ETH'} na rede ${esc(a.netName)} para a taxa.</p>` : ''}`;
 }
 
 function reviewDlg(r) {
@@ -162,7 +164,7 @@ function reviewDlg(r) {
 // ---------- Receber ----------
 function recvNets() {
   const a = S.data;
-  return NETS.filter(([k]) => (k === 'bitcoin' ? S.st.hasBtc : !!S.st.evmAddress) || (a && a.nets.includes(k)));
+  return NETS.filter(([k]) => (k === 'bitcoin' ? S.st.hasBtc : k === 'solana' ? !!S.st.solAddress : !!S.st.evmAddress) || (a && a.nets.includes(k)));
 }
 
 function recvView() {
@@ -172,7 +174,7 @@ function recvView() {
   const r = S.recv;
   const isB = S.recvNet === 'bitcoin';
   return `<h2>Receber</h2><div class="chips" style="margin-top:0">${nets.map(([k, t]) => `<button class="chip ${S.recvNet === k ? 'on' : ''}" data-rnet="${k}">${t}</button>`).join('')}</div>
-  <div class="card gl" style="text-align:center">${r ? `<div class="qr">${r.svg}</div><div class="sm mut" style="margin-bottom:8px">${isB ? 'Bitcoin · SegWit nativo (bc1q)' : esc(NETN[S.recvNet]) + ' · mesmo endereço em todas as redes EVM'}</div>
+  <div class="card gl" style="text-align:center">${r ? `<div class="qr">${r.svg}</div><div class="sm mut" style="margin-bottom:8px">${isB ? 'Bitcoin · SegWit nativo (bc1q)' : S.recvNet === 'solana' ? 'Solana · o mesmo endereço do Phantom' : esc(NETN[S.recvNet]) + ' · mesmo endereço em todas as redes EVM'}</div>
     <div class="addr mono">${esc(r.address)}</div><div style="margin-top:12px"><button class="btn" data-act="copy" data-text="${esc(r.address)}"><i class="ti ti-copy"></i>Copiar endereço</button></div>` : '<p class="mut"><i class="ti ti-loader-2 spin"></i></p>'}</div>
   <p class="sm mut">${isB ? 'Envie somente BTC na rede Bitcoin. A cada recebimento a carteira mostra um endereço novo (mais privacidade); os antigos continuam funcionando.'
     : `Envie somente ativos da rede ${esc(NETN[S.recvNet])}. Escolha essa mesma rede em quem for enviar.`}</p>`;
@@ -281,6 +283,7 @@ function cfgView() {
 
   <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Endereços de “${esc(a?.name)}”</div>
     ${S.st.evmAddress ? `<div class="kv"><span>EVM (todas as redes)</span><span class="v mono sm">${esc(short(S.st.evmAddress))} <button class="btn" style="height:24px;padding:0 6px" data-act="copy" data-text="${esc(S.st.evmAddress)}" aria-label="Copiar"><i class="ti ti-copy"></i></button></span></div>` : ''}
+    ${S.st.solAddress ? `<div class="kv"><span>Solana</span><span class="v mono sm">${esc(short(S.st.solAddress))} <button class="btn" style="height:24px;padding:0 6px" data-act="copy" data-text="${esc(S.st.solAddress)}" aria-label="Copiar"><i class="ti ti-copy"></i></button></span></div>` : ''}
     ${d?.btcAddress ? `<div class="kv"><span>Bitcoin (atual)</span><span class="v mono sm">${esc(short(d.btcAddress))} <button class="btn" style="height:24px;padding:0 6px" data-act="copy" data-text="${esc(d.btcAddress)}" aria-label="Copiar"><i class="ti ti-copy"></i></button></span></div>` : ''}</div>
 
   <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Hardware wallet</div>
@@ -289,7 +292,7 @@ function cfgView() {
 
   <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Tokens adicionados</div>
     ${toks.length ? toks.map((t) => `<div class="kv"><span>${esc(t.symbol)} <span class="mut sm">· ${esc(NETN[t.net])}</span></span><span class="v"><span class="mono sm mut">${esc(short(t.address))}</span> <button class="btn" style="height:24px;padding:0 6px" data-act="rmtoken" data-net="${esc(t.net)}" data-addr="${esc(t.address)}" aria-label="Remover"><i class="ti ti-trash"></i></button></span></div>`).join('') : '<p class="sm mut" style="margin:4px 0">USDT, USDC e BTCB já vêm incluídos. Adicione outros pelo contrato.</p>'}
-    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><select class="in" id="tnet" style="width:130px">${NETS.slice(1).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select>
+    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap"><select class="in" id="tnet" style="width:130px">${EVM_NETS.map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select>
     <input class="in mono" id="taddr" placeholder="0x… contrato do token" style="flex:1;min-width:180px" spellcheck="false"><button class="btn" data-act="addtoken" style="height:40px">Adicionar</button></div><div class="err" id="terr"></div></div>
 
   <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Preferências</div>
@@ -309,7 +312,8 @@ function cfgView() {
 
 // ---------- Robô DCA ----------
 const EVERY_LBL = { 15: '15 min', 60: '1 h', 240: '4 h', 1440: '1 dia' };
-const DCA_NETS = { BTC: ['bitcoin'], ETH: ['arbitrum', 'base', 'ethereum'], BNB: ['bsc'], USDT: ['bsc', 'arbitrum', 'polygon', 'ethereum'] };
+const DCA_NETS = { BTC: ['bitcoin'], ETH: ['arbitrum', 'base', 'ethereum'], BNB: ['bsc'], USDT: ['bsc', 'arbitrum', 'polygon', 'ethereum'], SOL: ['solana'] };
+const STEP_LBL = { price: 'Conferindo o preço…', balance: 'Conferindo o saldo em reais…', buy: 'Comprando…', withdraw: 'Sacando para a sua carteira…' };
 const brlN = (n) => 'R$ ' + Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const inMins = (t) => { const m = Math.max(0, Math.round((t - Date.now()) / 60000)); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 
@@ -336,7 +340,7 @@ function dcaDestOptions(asset) {
   const opts = [];
   for (const dst of S.dca.dests || []) {
     for (const net of DCA_NETS[asset] || []) {
-      const addr = net === 'bitcoin' ? dst.btc : dst.evm;
+      const addr = net === 'bitcoin' ? dst.btc : net === 'solana' ? dst.sol : dst.evm;
       if (!addr) continue;
       const m = S.dca.st?.markets?.[asset]?.nets?.find((x) => x.net === net);
       if (S.dca.st?.markets?.[asset] && !m) continue;
@@ -350,7 +354,7 @@ function dcaForm() {
   if (!S.dca.form) S.dca.form = { ...S.dca.st.cfg, more: false };
   const st = S.dca.st, f = S.dca.form;
   const mk = st.markets || {};
-  const assets = ['BTC', 'ETH', 'BNB', 'USDT'].filter((a) => !mk[a] || !mk[a].error);
+  const assets = ['BTC', 'ETH', 'BNB', 'SOL', 'USDT'].filter((a) => !mk[a] || !mk[a].error);
   const opts = dcaDestOptions(f.asset);
   if (!opts.some((o) => o.key === `${f.destAcct}|${f.destNet}`) && opts[0]) { f.destAcct = opts[0].acct; f.destNet = opts[0].net; }
   const dest = opts.find((o) => o.key === `${f.destAcct}|${f.destNet}`);
@@ -369,6 +373,7 @@ function dcaForm() {
     <div class="kv"><span>Pausar se o preço passar de<br><span class="sm mut">0 = sem teto</span></span><span style="display:flex;align-items:center;gap:6px">R$ <input class="in" id="d_max" inputmode="decimal" value="${f.maxPrice || 0}" style="width:110px;height:32px;text-align:right"></span></div>
     <div class="kv"><span>Limite por mês<br><span class="sm mut">0 = sem limite</span></span><span style="display:flex;align-items:center;gap:6px">R$ <input class="in" id="d_cap" inputmode="decimal" value="${f.monthlyCap || 0}" style="width:90px;height:32px;text-align:right"></span></div>
     <div class="kv"><span>Abrir junto com o computador<br><span class="sm mut">o robô volta sozinho depois de reiniciar</span></span><button class="sw ${f.launchAtLogin ? 'on' : ''}" data-act="d-login" role="switch" aria-checked="${!!f.launchAtLogin}" aria-label="Abrir junto com o computador"></button></div>
+    <div class="kv"><span>Avisar a cada compra<br><span class="sm mut">notificação do sistema</span></span><button class="sw ${f.notifyBuys ? 'on' : ''}" data-act="d-notify" role="switch" aria-checked="${!!f.notifyBuys}" aria-label="Avisar a cada compra"></button></div>
     <div class="kv"><span>Chave da API</span><span style="display:flex;gap:6px"><button class="btn" data-act="bn-test">Testar</button><button class="btn danger" data-act="bn-clear">Remover</button></span></div>` : ''}
   </div>
   ${dest ? `<div class="card gl"><div class="sm mut" style="margin-bottom:6px">Coloque este endereço na lista de endereços liberados da Binance (rede ${esc(NETN[dest.net])}):</div>
@@ -380,7 +385,7 @@ function dcaForm() {
 
 function dcaPanel() {
   const st = S.dca.st, c = st.cfg, T = st.totals;
-  const dec = c.asset === 'BTC' ? 8 : c.asset === 'USDT' ? 2 : 6;
+  const dec = c.asset === 'BTC' ? 8 : c.asset === 'USDT' ? 2 : c.asset === 'SOL' ? 4 : 6;
   const q = (x) => Number(x || 0).toLocaleString('pt-BR', { maximumFractionDigits: dec });
   const now = T.qty * (T.price || 0);
   const gain = T.invested ? (now / T.invested - 1) * 100 : 0;
@@ -389,12 +394,12 @@ function dcaPanel() {
   const row = (x) => {
     const when = new Date(x.t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     if (x.type === 'buy') return `<div class="kv"><span>${when} · ${brlN(x.quote)} ${x.dip ? '<span class="warn sm">queda</span>' : ''}</span><span class="v">${q(x.qty)} ${esc(x.asset)}</span></div>`;
-    if (x.type === 'withdraw') return `<div class="kv"><span>${when} · Saque para a carteira ${x.status === 'pending' ? '<span class="warn sm">enviando</span>' : x.status === 'failed' ? '<span class="sm" style="color:var(--down)">recusado</span>' : ''}</span><span class="v" style="color:var(--up)">${q(x.qty)} ${esc(x.asset)}</span></div>`;
+    if (x.type === 'withdraw') return `<div class="kv ${x.url ? 'click' : ''}" ${x.url ? `data-act="open" data-url="${esc(x.url)}" style="cursor:pointer"` : ''}><span>${when} · Saque para a carteira ${x.status === 'pending' ? '<span class="warn sm">Binance processando</span>' : x.status === 'failed' ? '<span class="sm" style="color:var(--down)">recusado</span>' : '<span class="sm" style="color:var(--up)">enviado</span>'}</span><span class="v" style="color:var(--up)">${q(x.qty)} ${esc(x.asset)} ${x.url ? '<i class="ti ti-external-link mut"></i>' : ''}</span></div>`;
     return `<div class="kv"><span class="${x.type === 'error' ? '' : 'mut'}">${when} · ${esc(x.msg)}</span><span class="v"><i class="ti ${x.type === 'error' ? 'ti-alert-triangle warn' : 'ti-player-skip-forward mut'}"></i></span></div>`;
   };
   return `<div style="display:flex;align-items:center;margin-bottom:12px"><h2 style="margin:0">Robô DCA</h2><span class="sp sm" style="padding:2px 10px;border-radius:20px;background:rgba(${pill[2]},.14);color:${pill[1]}">● ${pill[0]}</span></div>
   <section class="hero gl">
-    <div style="display:flex;justify-content:space-between" class="sm mut"><span>${brlN(c.amount)} em ${esc(c.asset)} a cada ${EVERY_LBL[c.every]}</span><span>${st.running ? 'Próxima em ' + inMins(st.nextRun) : 'Pausado'}</span></div>
+    <div style="display:flex;justify-content:space-between" class="sm mut"><span>${brlN(c.amount)} em ${esc(c.asset)} a cada ${EVERY_LBL[c.every]}</span><span>${st.step ? `<span style="color:var(--ink)"><i class="ti ti-loader-2 spin"></i> ${STEP_LBL[st.step.name] || 'Trabalhando…'}</span>` : st.running ? 'Próxima em ' + inMins(st.nextRun) : 'Pausado'}</span></div>
     <div class="tot">${hide(q(T.qty) + ' ' + esc(c.asset))}</div>
     <div class="sm" style="color:${gain >= 0 ? 'var(--up)' : 'var(--down)'}">${T.invested ? (gain >= 0 ? '+' : '') + gain.toFixed(1).replace('.', ',') + '% sobre o investido' : 'Nenhuma compra ainda'}</div>
     <div class="mini">
@@ -639,7 +644,7 @@ function readPw() {
   if (a !== b) throw new Error('As senhas não são iguais.');
   return a;
 }
-const watchInput = () => ({ name: $('wname').value, evm: $('wevm').value, btc: $('wbtc').value });
+const watchInput = () => ({ name: $('wname').value, evm: $('wevm').value, btc: $('wbtc').value, sol: $('wsol').value });
 
 async function busyRun(errId, fn) {
   S.busy = true; draw();
@@ -791,6 +796,7 @@ const actions = {
   'bn-clear': async () => { await api.dca('clearKeys'); S.dca.editing = false; await loadDca(false); },
   'd-every': (el) => { dcaReadForm(); S.dca.form.every = +el.dataset.m; draw(); },
   'd-more': () => { dcaReadForm(); S.dca.form.more = !S.dca.form.more; draw(); },
+  'd-notify': () => { dcaReadForm(); S.dca.form.notifyBuys = !S.dca.form.notifyBuys; draw(); },
   'd-login': () => { dcaReadForm(); S.dca.form.launchAtLogin = !S.dca.form.launchAtLogin; draw(); },
   'dca-edit': () => { dcaStartEdit(); draw(); },
   'dca-cancel': () => { S.dca.editing = false; S.dca.err = ''; draw(); },
@@ -923,6 +929,8 @@ setInterval(() => {
   if (S.v === 'dca' && S.dca?.st?.hasKeys && !S.dca.editing) loadDca(false);
   if (S.v === 'swap' && (S.swaps || []).some((x) => x.status === 'pending') && Date.now() - (S.lastSwapPoll || 0) > 30000) { S.lastSwapPoll = Date.now(); loadSwap(); }
 }, 15000);
+
+if (api.onDcaStep) api.onDcaStep((step) => { if (S.dca?.st) { S.dca.st.step = step; soft(); if (!step) loadDca(true); } });
 
 (async () => {
   S.st = await call('status');

@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   checkUpdate: () => ipcRenderer.invoke('checkUpdate'),
   appVersion: () => ipcRenderer.invoke('appVersion'),
   dca: (method, ...args) => ipcRenderer.invoke('dca', method, args),
+  onDcaStep: (cb) => ipcRenderer.on('dcaStep', (_e, step) => cb(step)),
   openBinance: (which) => ipcRenderer.invoke('openBinance', which),
   publicIp: () => ipcRenderer.invoke('publicIp'),
   vanityStart: (prefix) => ipcRenderer.invoke('vanityStart', prefix),

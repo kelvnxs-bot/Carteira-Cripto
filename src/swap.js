@@ -4,7 +4,7 @@
 const crypto = require('crypto');
 const { ethers } = require('ethers');
 const bitcoin = require('bitcoinjs-lib');
-const { EVM, THOR, NEAR, DEX } = require('./networks');
+const { EVM, SOL, THOR, NEAR, DEX } = require('./networks');
 
 const UNI_QUOTER = ['function WETH9() view returns (address)',
   'function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,uint24 fee,uint160 sqrtPriceLimitX96)) returns (uint256 amountOut,uint160,uint32,uint256)',
@@ -20,9 +20,9 @@ const V2_ROUTER = ['function WETH() view returns (address)',
   'function swapExactTokensForETH(uint256 amountIn,uint256 amountOutMin,address[] path,address to,uint256 deadline) returns (uint256[])',
   'function swapExactTokensForTokens(uint256 amountIn,uint256 amountOutMin,address[] path,address to,uint256 deadline) returns (uint256[])'];
 const ADDRESS_THIS = '0x0000000000000000000000000000000000000002'; // SwapRouter02: guarda no router para depois desembrulhar
-const NAMES = { thorchain: 'THORChain', near: 'NEAR Intents', uniswap: 'Uniswap', pancake: 'PancakeSwap' };
+const NAMES = { thorchain: 'THORChain', near: 'NEAR Intents', uniswap: 'Uniswap', pancake: 'PancakeSwap', jupiter: 'Jupiter' };
 
-const assetId = (net, token) => `${net}:${token ? token.toLowerCase() : 'native'}`;
+const assetId = (net, token) => `${net}:${token ? (token.startsWith('0x') ? token.toLowerCase() : token) : 'native'}`;
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('tempo esgotado')), ms))]);
 const scale = (v, from, to) => (from === to ? v : from > to ? v / 10n ** BigInt(from - to) : v * 10n ** BigInt(to - from));
 
@@ -41,6 +41,10 @@ function install(Wallet, h) {
         for (const t of this.tokensOf(net)) out.push({ asset: assetId(net, t.address), net, netName: n.name, sym: t.symbol, token: t.address, decimals: t.decimals });
       }
     }
+    if (ctx.solAddress) {
+      out.push({ asset: 'solana:native', net: 'solana', netName: 'Solana', sym: 'SOL', token: null, decimals: 9 });
+      for (const t of this.solTokens()) out.push({ asset: assetId('solana', t.address), net: 'solana', netName: 'Solana', sym: t.symbol, token: t.address, decimals: t.decimals });
+    }
     return out;
   };
 
@@ -50,15 +54,20 @@ function install(Wallet, h) {
     return a;
   };
 
-  P._destFor = function (ctx, B) { return B.net === 'bitcoin' ? this.btcReceiveAddress(ctx) : ctx.evmAddress; };
-  P._refundFor = function (ctx, A) { return A.net === 'bitcoin' ? this.btcReceiveAddress(ctx) : ctx.evmAddress; };
+  const addrOn = (self, ctx, net) => (net === 'bitcoin' ? self.btcReceiveAddress(ctx) : net === 'solana' ? ctx.solAddress : ctx.evmAddress);
+  P._destFor = function (ctx, B) { const a = addrOn(this, ctx, B.net); if (!a) throw err(`Esta carteira não tem endereço na rede ${B.netName}.`); return a; };
+  P._refundFor = function (ctx, A) { return addrOn(this, ctx, A.net); };
 
   // quanto entra (em unidades do ativo), com reserva para a taxa quando é "Máx" da moeda da rede
   P._swapIn = async function (ctx, A, amount, max) {
     if (!max) { const v = parseAmt(amount, A.decimals); if (v <= 0n) throw err('Informe uma quantidade.'); return v; }
     let v;
     if (A.net === 'bitcoin') v = BigInt((this.btcCache[ctx.id] || await this.btcScan(ctx)).sats) - 6000n;
-    else {
+    else if (A.net === 'solana') {
+      const bals = await this.solBalances(ctx.solAddress);
+      const b = bals.find((x) => (x.token || null) === (A.token || null));
+      v = (b ? b.raw : 0n) - (A.token ? 0n : 10000000n); // guarda 0,01 SOL para taxas
+    } else {
       const bal = await this._rpc(A.net, (p) => (A.token ? new ethers.Contract(A.token, ERC20, p).balanceOf(ctx.evmAddress) : p.getBalance(ctx.evmAddress)));
       v = A.token ? bal : bal - ethers.parseUnits(THOR.gasReserve[A.net] || '0.001', 18);
     }
@@ -133,10 +142,10 @@ function install(Wallet, h) {
     }
     const chain = NEAR.chains[A.net];
     if (!chain) return null;
-    const sym = A.net === 'bitcoin' ? 'BTC' : A.token ? null : EVM[A.net].native;
+    const sym = A.net === 'bitcoin' ? 'BTC' : A.net === 'solana' ? (A.token ? null : 'SOL') : A.token ? null : EVM[A.net].native;
     const hit = this.nearTokens.list.find((t) => t.blockchain === chain && (A.token
       ? (t.contractAddress || '').toLowerCase() === A.token.toLowerCase()
-      : !t.contractAddress && (t.symbol === sym || (sym === 'POL' && t.symbol === 'MATIC'))));
+      : (!t.contractAddress || (sym === 'SOL' && t.contractAddress === SOL.wsol)) && (t.symbol === sym || (sym === 'POL' && t.symbol === 'MATIC') || (sym === 'SOL' && t.symbol === 'wSOL'))));
     return hit ? hit.assetId : null;
   };
 
@@ -200,7 +209,7 @@ function install(Wallet, h) {
     });
   };
 
-  const QUOTERS = { pancake: '_cakeQuote', uniswap: '_uniQuote', near: '_nearQuote', thorchain: '_thorQuote' };
+  const QUOTERS = { jupiter: '_jupQuote', pancake: '_cakeQuote', uniswap: '_uniQuote', near: '_nearQuote', thorchain: '_thorQuote' };
 
   // Cotação de todas as rotas para mostrar enquanto a pessoa digita
   P.swapRoutes = async function ({ from, to, amount, max }) {
@@ -277,7 +286,7 @@ function install(Wallet, h) {
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 20 * 60);
     const swap = { provider, providerName: NAMES[provider], from: A.asset, to: B.asset, fromSym: A.sym, toSym: B.sym, fromNet: A.netName, toNet: B.netName,
       amountIn: fmtUnits(inUnits, A.decimals), dest, net: A.net };
-    let steps = null, btcPlan = null, out, seconds, minOut, swapFee = null;
+    let steps = null, btcPlan = null, out, seconds, minOut, swapFee = null, solPrepared = null, solFee = 0n;
 
     if (provider === 'thorchain') {
       const r = await this._thorQuote(ctx, A, B, inUnits);
@@ -309,6 +318,11 @@ function install(Wallet, h) {
         let script;
         try { script = bitcoin.address.toOutputScript(dep, NET); } catch { throw err('Endereço de depósito inválido.'); }
         btcPlan = { outScript: script, extra: [] };
+      } else if (A.net === 'solana') {
+        const { PublicKey } = require('@solana/web3.js');
+        let to; try { to = new PublicKey(dep); } catch { throw err('Endereço de depósito inválido.'); }
+        const r2 = await this._solTransfer(ctx, { token: A.token, to, amountUnits: inUnits, max: false });
+        solPrepared = { kind: 'swap-sol', ixs: r2.ixs }; solFee = r2.fee;
       } else {
         steps = this._transferSteps(A, ethers.getAddress(dep), inUnits);
         if (A.token) {
@@ -316,6 +330,11 @@ function install(Wallet, h) {
           if (bal < inUnits) throw err(`Saldo de ${A.sym} insuficiente.`);
         }
       }
+    } else if (provider === 'jupiter') {
+      const r = await this._jupQuote(ctx, A, B, inUnits);
+      if (!r) throw err('A Jupiter não tem rota para esse par.');
+      out = r.out; seconds = r.seconds; minOut = BigInt(r.quote.otherAmountThreshold || 0);
+      solPrepared = { kind: 'swap-jup', quote: r.quote }; solFee = 100000n;
     } else if (provider === 'uniswap') {
       const cfg = DEX.uniswap.nets[A.net];
       const r = await this._uniQuote(ctx, A, B, inUnits);
@@ -360,7 +379,10 @@ function install(Wallet, h) {
     swap.minOut = minOut ? fmtUnits(minOut, B.decimals) : null;
     const id = crypto.randomUUID();
     let netFee, netFeeSym;
-    if (btcPlan) {
+    if (solPrepared) {
+      this.prepared.set(id, { ...solPrepared, acct: ctx.id, net: 'solana', t: Date.now(), swap });
+      netFee = fmtUnits(solFee, 9); netFeeSym = 'SOL';
+    } else if (btcPlan) {
       const plan = await this._planBtc(ctx, { ...btcPlan, amount: fmtUnits(inUnits, 8), max: false, speed });
       this.prepared.set(id, { ...plan, kind: 'swap-btc', swap });
       netFee = fmtUnits(plan.fee, 8); netFeeSym = 'BTC';
@@ -371,12 +393,13 @@ function install(Wallet, h) {
       swap.approve = built.txs.length > 1;
     }
     return { id, ...swap, netFee, netFeeSym, swapFee, swapFeeSym: B.sym, seconds,
-      toleranceBps: provider === 'thorchain' ? THOR.toleranceBps : provider === 'near' ? NEAR.slippageBps : DEX.slippageBps };
+      toleranceBps: provider === 'thorchain' ? THOR.toleranceBps : provider === 'near' ? NEAR.slippageBps : DEX.slippageBps, sameChainDex: ['uniswap', 'pancake', 'jupiter'].includes(provider) };
   };
 
   P._swapTrack = function (s) {
     if (s.provider === 'thorchain' || !s.provider) return `${THOR.tracker}/${s.hash.replace(/^0x/, '')}`;
     if (s.provider === 'near' && s.depositAddress) return `${NEAR.explorer}/${s.depositAddress}`;
+    if (s.net === 'solana') return `${SOL.explorer}/tx/${s.hash}`;
     return s.net === 'bitcoin' || s.fromNet === 'Bitcoin' ? `https://mempool.space/tx/${s.hash}` : `${EVM[s.net || 'bsc'].explorer}/tx/${s.hash}`;
   };
 
@@ -392,6 +415,10 @@ function install(Wallet, h) {
           else if (v === 'REFUNDED') s.status = 'refunded';
           else if (v === 'FAILED') s.status = 'failed';
           s.stage = v === 'PROCESSING' ? 2 : v === 'KNOWN_DEPOSIT_TX' ? 1 : s.stage || 0;
+        } else if (s.provider === 'jupiter') {
+          const r = await this._sol((c) => c.getSignatureStatuses([s.hash]));
+          const v = r.value[0];
+          if (v && v.err) s.status = 'failed'; else if (v && (v.confirmationStatus === 'confirmed' || v.confirmationStatus === 'finalized')) s.status = 'done';
         } else if (s.provider === 'uniswap' || s.provider === 'pancake') {
           const rc = await this._rpc(s.net, (p) => p.getTransactionReceipt(s.hash));
           if (rc) s.status = rc.status === 1 ? 'done' : 'failed';
