@@ -183,6 +183,37 @@ app.whenReady().then(() => {
     return { ok: true };
   });
 
+  // Windows: baixa e instala a versão nova sem sair do app (no Mac o aviso abre o link de download)
+  let upd = { state: 'idle' };
+  const updSend = (o) => { upd = { ...upd, ...o }; if (win && !win.isDestroyed()) win.webContents.send('upd', upd); };
+  const auto = process.platform === 'win32' && app.isPackaged;
+  let autoUpdater = null;
+  if (auto) {
+    ({ autoUpdater } = require('electron-updater'));
+    autoUpdater.autoDownload = true;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.on('update-available', (i) => updSend({ state: 'downloading', version: i.version, pct: 0 }));
+    autoUpdater.on('download-progress', (p) => updSend({ state: 'downloading', pct: Math.floor(p.percent || 0) }));
+    autoUpdater.on('update-downloaded', (i) => updSend({ state: 'ready', version: i.version }));
+    autoUpdater.on('update-not-available', () => updSend({ state: 'idle' }));
+    autoUpdater.on('error', (e) => { console.error('update', e); updSend({ state: upd.state === 'ready' ? 'ready' : 'error' }); });
+    const check = () => autoUpdater.checkForUpdates().catch(() => {});
+    setTimeout(check, 8000);
+    setInterval(check, 6 * 3600e3);
+  }
+  ipcMain.handle('updState', () => ({ ok: true, data: { auto, ...upd } }));
+  ipcMain.handle('updCheck', async () => {
+    if (!auto) return { ok: false };
+    try { const r = await autoUpdater.checkForUpdates(); return { ok: true, data: !!(r && r.isUpdateAvailable) }; } catch { return { ok: true, data: false }; }
+  });
+  ipcMain.handle('updInstall', () => {
+    if (!auto || upd.state !== 'ready') return { ok: false };
+    // o robô fica salvo como ligado e volta a rodar quando o app reabre
+    try { dca && dca.stop(); } catch { /* segue */ }
+    setImmediate(() => autoUpdater.quitAndInstall(true, true));
+    return { ok: true };
+  });
+
   // Procura versão nova na página de Releases do GitHub
   ipcMain.handle('checkUpdate', async () => {
     try {

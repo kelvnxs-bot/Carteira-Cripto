@@ -49,3 +49,5 @@ jobs:
           files: |
             dist/*.dmg
             dist/*.exe
+            dist/*.exe.blockmap
+            dist/latest.yml

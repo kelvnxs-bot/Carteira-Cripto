@@ -85,7 +85,7 @@ function shell(inner) {
   <main class="main"><div class="top"><button class="acc" data-act="accounts"><span class="ic"><i class="ti ${a?.type === 'watch' ? 'ti-eye' : 'ti-wallet'}"></i></span><span style="text-align:left"><span class="an">${esc(a?.name || 'Carteira')} <i class="ti ti-chevron-down mut"></i></span><span class="sm mut">${a?.type === 'watch' ? 'Só visualização' : `${esc(addrLabel(a))} · ${esc(short(S.st.evmAddress || S.st.solAddress || ''))}`}</span></span></button>
     <button class="btn sp" data-act="theme" aria-label="Trocar tema"><i class="ti ${S.st.prefs.theme === 'light' ? 'ti-moon' : 'ti-sun'}"></i></button>
     <button class="btn" data-act="lock" aria-label="Bloquear"><i class="ti ti-lock"></i></button></div>
-    ${S.update ? `<div class="card gl" style="display:flex;align-items:center;gap:10px;padding:10px 14px"><i class="ti ti-download"></i><span>Nova versão ${esc(S.update.version)} disponível</span><button class="btn pri sp" data-act="open" data-url="${esc(S.update.url)}">Baixar</button><button class="btn" data-act="upd-hide" aria-label="Fechar"><i class="ti ti-x"></i></button></div>` : ''}
+    ${updBanner()}${S.update && !S.auto ? `<div class="card gl" style="display:flex;align-items:center;gap:10px;padding:10px 14px"><i class="ti ti-download"></i><span>Nova versão ${esc(S.update.version)} disponível</span><button class="btn pri sp" data-act="open" data-url="${esc(S.update.url)}">Baixar</button><button class="btn" data-act="upd-hide" aria-label="Fechar"><i class="ti ti-x"></i></button></div>` : ''}
     ${inner}</main></div>
   <nav class="bar gl">${nav}</nav>`;
 }
@@ -666,7 +666,18 @@ async function enterApp() {
   S.screen = 'app'; S.v = 'home'; draw();
   refresh();
   api.appVersion().then((r) => { S.version = r.data; });
-  api.checkUpdate().then((r) => { if (r.ok && r.data) { S.update = r.data; soft(); } });
+  api.updState().then((r) => {
+    S.auto = !!(r.ok && r.data.auto);
+    if (S.auto) { S.upd = r.data; soft(); api.onUpd((u) => { S.upd = u; if (S.v === 'home' && !S.ov) soft(); }); }
+    else api.checkUpdate().then((x) => { if (x.ok && x.data) { S.update = x.data; soft(); } });
+  });
+}
+
+function updBanner() {
+  const u = S.auto && S.upd;
+  if (!u || S.updLater || !['downloading', 'ready'].includes(u.state)) return '';
+  if (u.state === 'downloading') return `<div class="card gl upd"><i class="ti ti-download"></i><div style="flex:1"><div>Baixando a versão ${esc(u.version || '')}</div><div class="pb"><span style="width:${Number(u.pct) || 0}%"></span></div></div><span class="sm mut">${Number(u.pct) || 0}%</span></div>`;
+  return `<div class="card gl upd"><i class="ti ti-circle-check" style="color:var(--up)"></i><div style="flex:1"><div>Versão ${esc(u.version || '')} pronta</div><div class="sm mut">Reinicia em poucos segundos</div></div><button class="btn" data-act="upd-later">Depois</button><button class="btn pri" data-act="upd-go"><i class="ti ti-refresh"></i>Reiniciar</button></div>`;
 }
 
 async function switchTo(id) {
@@ -924,8 +935,15 @@ const actions = {
     catch (e) { showErr('err2', e.message); }
   },
   'upd-hide': () => { S.update = null; draw(); },
+  'upd-later': () => { S.updLater = true; draw(); },
+  'upd-go': async () => { await api.updInstall(); },
   'upd-check': async () => {
     showErr('updmsg', 'Procurando…');
+    if (S.auto) {
+      if (S.upd?.state === 'ready') { S.updLater = false; go('home'); return; }
+      const a = await api.updCheck();
+      return showErr('updmsg', a.data ? 'Baixando a versão nova. O aviso aparece no início quando estiver pronta.' : 'Você já está na versão mais recente.');
+    }
     const r = await api.checkUpdate();
     if (r.ok && r.data) { S.update = r.data; draw(); } else showErr('updmsg', 'Você já está na versão mais recente.');
   },
