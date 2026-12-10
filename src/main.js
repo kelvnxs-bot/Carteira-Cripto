@@ -64,19 +64,43 @@ app.whenReady().then(() => {
   const dir = path.join(app.getPath('userData'), 'carteira');
   const keyFile = path.join(dir, 'binance.key');
   const dcaFile = path.join(dir, 'dca.json');
+  const sign = (m, o) => require('crypto').createHmac('sha256', m).update(JSON.stringify([o.cfg.destAddress, o.cfg.destNet, o.cfg.destAcct, o.allowed])).digest('hex');
   const keystore = {
     get() {
       try { return JSON.parse(safeStorage.decryptString(fs.readFileSync(keyFile))); } catch { return null; }
     },
     set(k) {
-      if (!safeStorage.isEncryptionAvailable()) throw Object.assign(new Error('O cofre do sistema não está disponível neste computador.'), { friendly: true });
+      if (!safeStorage.isEncryptionAvailable() || (process.platform === 'linux' && safeStorage.getSelectedStorageBackend?.() === 'basic_text')) throw Object.assign(new Error('O cofre do sistema não está disponível neste computador.'), { friendly: true });
       fs.writeFileSync(keyFile, safeStorage.encryptString(JSON.stringify(k)), { mode: 0o600 });
+    },
+    // Segredo local para assinar o destino dos saques: quem editar dca.json não consegue trocar o endereço.
+    mac() {
+      const f = path.join(dir, 'dca.mac');
+      try { return safeStorage.decryptString(fs.readFileSync(f)); } catch { /* cria */ }
+      if (!safeStorage.isEncryptionAvailable()) return null;
+      const m = require('crypto').randomBytes(32).toString('hex');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(f, safeStorage.encryptString(m), { mode: 0o600 });
+      return m;
     },
     clear() { fs.rmSync(keyFile, { force: true }); },
   };
   dca = new Dca({
-    store: { load: () => { try { return JSON.parse(fs.readFileSync(dcaFile, 'utf8')); } catch { return null; } },
-      save: (o) => { const tmp = dcaFile + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(o), { mode: 0o600 }); fs.renameSync(tmp, dcaFile); } },
+    store: {
+      load: () => {
+        let o; try { o = JSON.parse(fs.readFileSync(dcaFile, 'utf8')); } catch { return null; }
+        const m = keystore.mac();
+        if (m && o.cfg && o.cfg.destAddress && o.sig !== sign(m, o)) {
+          // arquivo alterado fora do app: desliga o robô e esquece o destino
+          o.cfg.enabled = false; o.cfg.destAddress = ''; o.allowed = [];
+          o.lastError = 'Configuração do robô alterada fora do app. Escolha o endereço de saque de novo.';
+        }
+        return o;
+      },
+      save: (o) => {
+        const m = keystore.mac(); if (m) o.sig = sign(m, o);
+        const tmp = dcaFile + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(o), { mode: 0o600 }); fs.renameSync(tmp, dcaFile);
+      } },
     keystore,
     client: (k) => new Binance(k.key, k.secret),
     notify: (title, body) => { try { new Notification({ title, body }).show(); } catch { /* sem notificações */ } updateTray(); },
