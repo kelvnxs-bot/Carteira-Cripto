@@ -18,6 +18,7 @@
     "@tabler/icons-webfont": "^3.19.0",
     "bip32": "^4.0.0",
     "bitcoinjs-lib": "^6.1.10",
+    "bs58check": "^3.0.1",
     "ecpair": "^2.1.0",
     "ethers": "^6.17.0",
     "qrcode": "^1.5.4"

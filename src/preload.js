@@ -6,5 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   copy: (text) => ipcRenderer.invoke('copy', text),
   open: (url) => ipcRenderer.invoke('open', url),
   openEtherscanKeys: () => ipcRenderer.invoke('openEtherscanKeys'),
+  checkUpdate: () => ipcRenderer.invoke('checkUpdate'),
+  appVersion: () => ipcRenderer.invoke('appVersion'),
   platform: process.platform,
 });

@@ -3,20 +3,27 @@ const api = window.api;
 const NETS = [['bitcoin', 'Bitcoin'], ['bsc', 'BSC'], ['ethereum', 'Ethereum'], ['arbitrum', 'Arbitrum'], ['base', 'Base'], ['polygon', 'Polygon']];
 const NETN = Object.fromEntries(NETS);
 const IC = { BTC: 'ti-currency-bitcoin', BTCB: 'ti-currency-bitcoin', ETH: 'ti-currency-ethereum', BNB: 'ti-hexagon', POL: 'ti-polygon', USDT: 'ti-coin', USDC: 'ti-coin' };
-const NAV = [['home', 'ti-home', 'Início'], ['send', 'ti-arrow-up-right', 'Enviar'], ['recv', 'ti-arrow-down-left', 'Receber'], ['hist', 'ti-history', 'Histórico'], ['cfg', 'ti-settings', 'Ajustes']];
+const NAV = [['home', 'ti-home', 'Início'], ['send', 'ti-arrow-up-right', 'Enviar'], ['recv', 'ti-arrow-down-left', 'Receber'],
+  ['swap', 'ti-arrows-exchange', 'Trocar'], ['hist', 'ti-history', 'Histórico'], ['cfg', 'ti-settings', 'Ajustes']];
+const blankSend = () => ({ i: -1, to: '', amt: '', max: false, speed: 1, busy: false, err: '' });
+const blankSwap = () => ({ from: null, to: null, amt: '', max: false, est: null, estBusy: false, busy: false, err: '' });
 
 const S = { screen: 'boot', v: 'home', ov: '', st: null, data: null, loading: false, homeNet: 'all',
-  hist: null, histLoading: false, histNet: 'all', recvNet: 'bitcoin', recv: null,
-  send: { i: -1, to: '', amt: '', max: false, speed: 1, busy: false, err: '' }, onb: { step: 'start' }, busy: false };
+  hist: null, histLoading: false, histNet: 'all', recvNet: null, recv: null,
+  send: blankSend(), swap: blankSwap(), swapAssets: null, swaps: null, onb: { step: 'start' }, add: null, busy: false, update: null, version: '' };
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const brl = (n) => (n == null ? '—' : n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 2 }));
+const brl = (n) => (n == null || isNaN(n) ? '—' : n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 2 }));
 const decOf = (sym) => (sym === 'BTC' || sym === 'BTCB' ? 8 : sym === 'USDT' || sym === 'USDC' ? 2 : 6);
 const amt = (str, sym) => Number(str).toLocaleString('pt-BR', { maximumFractionDigits: decOf(sym) });
 const hide = (v) => (S.st?.prefs?.hide ? '••••' : v);
 const short = (a) => (a ? a.slice(0, 8) + '…' + a.slice(-6) : '');
 const icon = (sym) => IC[sym] || 'ti-coin';
+const cur = () => S.st?.accounts?.find((a) => a.id === S.st.active);
+const isWatch = () => cur()?.type === 'watch';
+const price = (sym) => S.data?.prices?.[sym]?.brl;
+const mins = (s) => (s > 0 ? `~${Math.max(1, Math.round(s / 60))} min` : '—');
 
 async function call(m, ...a) { const r = await api.call(m, ...a); if (!r.ok) throw new Error(r.error); return r.data; }
 
@@ -26,28 +33,36 @@ function normAmount(s) {
   return /^\d*\.?\d+$/.test(s) ? s : null;
 }
 
+const pwFields = `<div class="f"><label for="pw1">Senha deste computador</label><input class="in" id="pw1" type="password" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></div>
+  <div class="f"><label for="pw2">Repita a senha</label><input class="in" id="pw2" type="password" autocomplete="new-password"></div>`;
+const watchFields = `<div class="f"><label for="wname">Nome</label><input class="in" id="wname" placeholder="OneKey Pro" maxlength="40"></div>
+  <div class="f"><label for="wevm">Endereço EVM (opcional)</label><input class="in mono" id="wevm" placeholder="0x…" spellcheck="false" autocomplete="off"></div>
+  <div class="f"><label for="wbtc">Bitcoin: endereço bc1… ou chave zpub (opcional)</label><input class="in mono" id="wbtc" placeholder="bc1q… ou zpub…" spellcheck="false" autocomplete="off"></div>
+  <p class="sm mut" style="margin-top:-4px">A zpub mostra o saldo de todos os endereços Bitcoin da carteira. Na OneKey ela fica em Conta → Exportar chave pública.</p>`;
+const words = (ph) => `<div class="words">${ph.split(' ').map((w, i) => `<div><span>${i + 1}</span>${esc(w)}</div>`).join('')}</div>`;
+const pickAsk = () => { const a = []; while (a.length < 3) { const n = Math.floor(Math.random() * 12); if (!a.includes(n)) a.push(n); } return a.sort((x, y) => x - y); };
+const askFields = (ask) => ask.map((n) => `<div class="f"><label for="w${n}">Palavra nº ${n + 1}</label><input class="in" id="w${n}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>`).join('');
+
 // ---------- Onboarding / desbloqueio ----------
 function onb() {
   const o = S.onb;
   const wrap = (h) => `<div class="center"><div class="boxw"><div class="brand" style="justify-content:center;font-size:18px;padding-bottom:20px"><i class="ti ti-wallet" style="font-size:24px"></i>Carteira</div>${h}</div></div>`;
-  if (o.step === 'start') return wrap(`<div class="card gl"><h2>Bem-vindo</h2><p class="mut sm">Uma carteira para Bitcoin e redes EVM (BSC, Ethereum, Arbitrum, Base e Polygon). A frase de recuperação fica criptografada só neste computador.</p>
+  const nav = (act, label) => `<div class="err" id="err"></div><div style="display:flex;gap:8px"><button class="btn" data-act="onb-back">Voltar</button><button class="btn pri sp" data-act="${act}" ${S.busy ? 'disabled' : ''}>${label}</button></div>`;
+  if (o.step === 'start') return wrap(`<div class="card gl"><h2>Bem-vindo</h2><p class="mut sm">Uma carteira para Bitcoin e redes EVM (BSC, Ethereum, Arbitrum, Base e Polygon). As frases de recuperação ficam criptografadas só neste computador.</p>
     <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px"><button class="btn pri" data-act="onb-new" style="height:38px"><i class="ti ti-plus"></i>Criar nova carteira</button>
-    <button class="btn" data-act="onb-imp" style="height:38px"><i class="ti ti-download"></i>Importar frase de recuperação</button></div></div>`);
-  const pwFields = `<div class="f"><label for="pw1">Senha deste computador</label><input class="in" id="pw1" type="password" autocomplete="new-password" placeholder="Mínimo 8 caracteres"></div>
-    <div class="f"><label for="pw2">Repita a senha</label><input class="in" id="pw2" type="password" autocomplete="new-password"></div>`;
-  if (o.step === 'pw') return wrap(`<div class="card gl"><h2>Crie uma senha</h2><p class="mut sm">Ela desbloqueia a carteira neste computador. Se esquecer, você recupera tudo com a frase de 12 palavras.</p>${pwFields}
-    <div class="err" id="err"></div><div style="display:flex;gap:8px"><button class="btn" data-act="onb-back">Voltar</button><button class="btn pri sp" data-act="onb-pw">Continuar</button></div></div>`);
+    <button class="btn" data-act="onb-imp" style="height:38px"><i class="ti ti-download"></i>Importar frase de recuperação</button>
+    <button class="btn" data-act="onb-watch" style="height:38px"><i class="ti ti-eye"></i>Só acompanhar endereços</button></div></div>`);
+  if (o.step === 'pw') return wrap(`<div class="card gl"><h2>Crie uma senha</h2><p class="mut sm">Ela desbloqueia a carteira neste computador. Se esquecer, você recupera tudo com a frase de 12 palavras.</p>${pwFields}${nav('onb-pw', 'Continuar')}</div>`);
   if (o.step === 'words') return wrap(`<div class="card gl"><h2>Sua frase de recuperação</h2>
     <p class="warn"><i class="ti ti-alert-triangle"></i> Anote as 12 palavras em papel, na ordem. Quem tiver essa frase controla seu dinheiro. Nunca tire print nem mande para ninguém.</p>
-    <div class="words">${o.phrase.split(' ').map((w, i) => `<div><span>${i + 1}</span>${esc(w)}</div>`).join('')}</div>
-    <label class="sm" style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="ck"> Anotei as 12 palavras em papel</label>
-    <div class="err" id="err"></div><div style="display:flex;gap:8px"><button class="btn" data-act="onb-back">Voltar</button><button class="btn pri sp" data-act="onb-words">Continuar</button></div></div>`);
-  if (o.step === 'check') return wrap(`<div class="card gl"><h2>Confirme a frase</h2><p class="mut sm">Digite as palavras pedidas para confirmar que anotou certo.</p>
-    ${o.ask.map((n) => `<div class="f"><label for="w${n}">Palavra nº ${n + 1}</label><input class="in" id="w${n}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>`).join('')}
+    ${words(o.phrase)}<label class="sm" style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="ck"> Anotei as 12 palavras em papel</label>${nav('onb-words', 'Continuar')}</div>`);
+  if (o.step === 'check') return wrap(`<div class="card gl"><h2>Confirme a frase</h2><p class="mut sm">Digite as palavras pedidas para confirmar que anotou certo.</p>${askFields(o.ask)}
     <div class="err" id="err"></div><div style="display:flex;gap:8px"><button class="btn" data-act="onb-showwords">Ver frase de novo</button><button class="btn pri sp" data-act="onb-check" ${S.busy ? 'disabled' : ''}>Criar carteira</button></div></div>`);
   if (o.step === 'imp') return wrap(`<div class="card gl"><h2>Importar carteira</h2><p class="mut sm">Funciona com frases da MetaMask, Trust, Exodus e outras (12 ou 24 palavras). Os endereços EVM serão os mesmos da MetaMask.</p>
     <div class="f"><label for="ph">Frase de recuperação</label><textarea class="in mono" id="ph" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="palavra1 palavra2 palavra3 …"></textarea></div>
-    ${pwFields}<div class="err" id="err"></div><div style="display:flex;gap:8px"><button class="btn" data-act="onb-back">Voltar</button><button class="btn pri sp" data-act="onb-import" ${S.busy ? 'disabled' : ''}>Importar</button></div></div>`);
+    ${pwFields}${nav('onb-import', 'Importar')}</div>`);
+  if (o.step === 'watch') return wrap(`<div class="card gl"><h2>Só acompanhar</h2><p class="mut sm">Veja saldo e histórico de qualquer endereço, sem poder enviar. Bom para acompanhar a OneKey ou outra carteira.</p>
+    ${watchFields}${pwFields}${nav('onb-watchgo', 'Adicionar')}</div>`);
   return '';
 }
 
@@ -55,60 +70,69 @@ function unlockView() {
   return `<div class="center"><div class="boxw"><div class="brand" style="justify-content:center;font-size:18px;padding-bottom:20px"><i class="ti ti-wallet" style="font-size:24px"></i>Carteira</div>
   <div class="card gl"><h2>Desbloquear</h2><div class="f"><label for="upw">Senha</label><input class="in" id="upw" type="password" autocomplete="current-password" autofocus></div>
   <div class="err" id="err"></div><button class="btn pri" data-act="unlock" style="width:100%;height:38px" ${S.busy ? 'disabled' : ''}>${S.busy ? '<i class="ti ti-loader-2 spin"></i>Abrindo…' : 'Entrar'}</button>
-  <p class="sm mut" style="margin:12px 0 0">Esqueceu a senha? Use “Remover carteira” em Ajustes depois de entrar, ou reinstale e importe a frase de 12 palavras.</p></div></div></div>`;
+  <p class="sm mut" style="margin:12px 0 0">Esqueceu a senha? Reinstale e importe de novo usando as frases de 12 palavras.</p></div></div></div>`;
 }
 
-// ---------- Telas do app ----------
+// ---------- Moldura do app ----------
 function shell(inner) {
   const nav = NAV.map(([k, i, t]) => `<button class="nav ${S.v === k ? 'on' : ''}" data-v="${k}"><i class="ti ${i}"></i>${t}</button>`).join('');
+  const a = cur();
   return `<div class="app"><aside class="side"><div class="brand"><i class="ti ti-wallet" style="font-size:20px"></i>Carteira</div>${nav}
     <button class="nav lockb" data-act="lock"><i class="ti ti-lock"></i>Bloquear</button></aside>
-  <main class="main"><div class="top"><div class="acc gl"><i class="ti ti-key" style="font-size:16px"></i><span>Carteira principal</span></div>
+  <main class="main"><div class="top"><button class="acc gl" data-act="accounts" style="cursor:pointer;border:1px solid var(--line)"><i class="ti ${a?.type === 'watch' ? 'ti-eye' : 'ti-key'}" style="font-size:16px"></i><span>${esc(a?.name || 'Carteira')}</span>${a?.type === 'watch' ? '<span class="tag">Só ver</span>' : ''}<i class="ti ti-chevron-down mut"></i></button>
     <button class="btn sp" data-act="theme" aria-label="Trocar tema"><i class="ti ${S.st.prefs.theme === 'light' ? 'ti-moon' : 'ti-sun'}"></i></button>
-    <button class="btn" data-act="lock" aria-label="Bloquear"><i class="ti ti-lock"></i></button></div>${inner}</main></div>
+    <button class="btn" data-act="lock" aria-label="Bloquear"><i class="ti ti-lock"></i></button></div>
+    ${S.update ? `<div class="card gl" style="display:flex;align-items:center;gap:10px;padding:10px 14px"><i class="ti ti-download"></i><span>Nova versão ${esc(S.update.version)} disponível</span><button class="btn pri sp" data-act="open" data-url="${esc(S.update.url)}">Baixar</button><button class="btn" data-act="upd-hide" aria-label="Fechar"><i class="ti ti-x"></i></button></div>` : ''}
+    ${inner}</main></div>
   <nav class="bar gl">${nav}</nav>`;
 }
 
+const watchNotice = (what) => `<div class="card gl" style="text-align:center"><i class="ti ti-eye" style="font-size:28px" aria-hidden="true"></i><p style="margin:8px 0 4px">Carteira só de visualização</p>
+  <p class="sm mut" style="margin:0 0 12px">“${esc(cur()?.name)}” serve só para acompanhar saldos. Para ${what}, troque para uma carteira com frase.</p><button class="btn" data-act="accounts">Trocar de carteira</button></div>`;
+
+// ---------- Início ----------
 function home() {
   const d = S.data;
-  if (!d) return `<section class="hero gl"><span class="mut sm">Saldo total</span><div class="tot skel"><i class="ti ti-loader-2 spin"></i></div><div class="sm mut">Buscando saldos nas 6 redes…</div></section>`;
+  if (!d) return `<section class="hero gl"><span class="mut sm">Saldo total</span><div class="tot skel"><i class="ti ti-loader-2 spin"></i></div><div class="sm mut">Buscando saldos…</div></section>`;
   const vis = d.assets.filter((a) => a.num > 0);
   const tot = vis.reduce((s, a) => s + (a.brl || 0), 0);
   const prev = vis.reduce((s, a) => s + (a.brl && a.ch != null ? a.brl / (1 + a.ch / 100) : a.brl || 0), 0);
   const ch = prev > 0 ? ((tot - prev) / prev) * 100 : 0;
-  const btc = vis.filter((a) => a.net === 'bitcoin').reduce((s, a) => s + a.num, 0);
-  const btcBrl = vis.filter((a) => a.net === 'bitcoin').reduce((s, a) => s + (a.brl || 0), 0);
+  const btcA = vis.filter((a) => a.net === 'bitcoin');
   const evm = vis.filter((a) => a.net !== 'bitcoin');
-  const evmBrl = evm.reduce((s, a) => s + (a.brl || 0), 0);
   const nets = ['all', ...NETS.map((n) => n[0]).filter((n) => vis.some((a) => a.net === n))];
   if (!nets.includes(S.homeNet)) S.homeNet = 'all';
   const rows = vis.filter((a) => S.homeNet === 'all' || a.net === S.homeNet).sort((a, b) => (b.brl || 0) - (a.brl || 0));
+  const acts = d.watch ? [['recv', 'ti-arrow-down-left', 'Receber'], ['hist', 'ti-history', 'Histórico']]
+    : [['send', 'ti-arrow-up-right', 'Enviar'], ['recv', 'ti-arrow-down-left', 'Receber'], ['swap', 'ti-arrows-exchange', 'Trocar']];
   return `<section class="hero gl"><div style="display:flex;justify-content:space-between;align-items:center"><span class="mut sm">Saldo total</span>
     <div style="display:flex;gap:6px"><button class="btn" style="height:26px;padding:0 8px" data-act="refresh" aria-label="Atualizar"><i class="ti ti-refresh ${S.loading ? 'spin' : ''}"></i></button>
     <button class="btn" style="height:26px;padding:0 8px" data-act="hide" aria-label="Ocultar saldo"><i class="ti ${S.st.prefs.hide ? 'ti-eye-off' : 'ti-eye'}"></i></button></div></div>
     <div class="tot">${hide(brl(tot))}</div><div class="sm" style="color:${ch >= 0 ? 'var(--up)' : 'var(--down)'}">${ch >= 0 ? '+' : ''}${ch.toFixed(2).replace('.', ',')}% em 24h</div>
-    <div class="mini"><div class="mc" style="background:rgba(var(--btc),.09);border:1px solid rgba(var(--btc),.2)"><div class="sm mut">Bitcoin</div><div style="font-weight:600">${hide(amt(btc, 'BTC') + ' BTC')}</div><div class="sm mut">${hide(brl(btcBrl))}</div></div>
-    <div class="mc" style="background:rgba(var(--evm),.09);border:1px solid rgba(var(--evm),.2)"><div class="sm mut">Redes EVM</div><div style="font-weight:600">${hide(brl(evmBrl))}</div><div class="sm mut">${new Set(evm.map((a) => a.net)).size} redes com saldo</div></div></div>
-    <div class="acts"><button class="btn" data-v="send"><i class="ti ti-arrow-up-right"></i>Enviar</button><button class="btn" data-v="recv"><i class="ti ti-arrow-down-left"></i>Receber</button><button class="btn" data-v="hist"><i class="ti ti-history"></i>Histórico</button></div></section>
+    <div class="mini">${d.nets.includes('bitcoin') ? `<div class="mc" style="background:rgba(var(--btc),.09);border:1px solid rgba(var(--btc),.2)"><div class="sm mut">Bitcoin</div><div style="font-weight:600">${hide(amt(btcA.reduce((s, a) => s + a.num, 0), 'BTC') + ' BTC')}</div><div class="sm mut">${hide(brl(btcA.reduce((s, a) => s + (a.brl || 0), 0)))}</div></div>` : ''}
+    ${d.evmAddress ? `<div class="mc" style="background:rgba(var(--evm),.09);border:1px solid rgba(var(--evm),.2)"><div class="sm mut">Redes EVM</div><div style="font-weight:600">${hide(brl(evm.reduce((s, a) => s + (a.brl || 0), 0)))}</div><div class="sm mut">${new Set(evm.map((a) => a.net)).size} redes com saldo</div></div>` : ''}</div>
+    <div class="acts">${acts.map(([v, i, t]) => `<button class="btn" data-v="${v}"><i class="ti ${i}"></i>${t}</button>`).join('')}</div></section>
   ${d.errors.length ? `<p class="warn" style="margin:10px 2px 0"><i class="ti ti-wifi-off"></i> Não consegui atualizar: ${d.errors.map((n) => NETN[n]).join(', ')}. <a href="#" data-act="refresh" style="color:inherit">Tentar de novo</a></p>` : ''}
   ${vis.length ? `<div class="chips">${nets.map((n) => `<button class="chip ${S.homeNet === n ? 'on' : ''}" data-hnet="${n}">${n === 'all' ? 'Todas' : NETN[n]}</button>`).join('')}</div>
   <div class="list gl">${rows.map((a) => `<div class="row"><div class="ic"><i class="ti ${icon(a.sym)}"></i></div><div><div style="font-weight:500">${esc(a.sym)}</div><div class="sm mut">${esc(a.netName)}</div></div>
     <div class="r"><div>${hide(amt(a.amount, a.sym))}</div><div class="sm mut">${hide(brl(a.brl))}</div></div></div>`).join('')}</div>`
-  : d.errors.length ? `<div class="card gl" style="margin-top:16px;text-align:center"><i class="ti ti-wifi-off" style="font-size:28px" aria-hidden="true"></i><p style="margin:8px 0 4px">Não consegui carregar os saldos</p><p class="sm mut" style="margin:0 0 12px">Verifique a internet. Seus fundos continuam seguros na blockchain.</p><button class="btn pri" data-act="refresh">Tentar de novo</button></div>`
-  : `<div class="card gl" style="margin-top:16px;text-align:center"><i class="ti ti-wallet" style="font-size:28px" aria-hidden="true"></i><p style="margin:8px 0 4px">Sua carteira está vazia</p><p class="sm mut" style="margin:0 0 12px">Receba BTC ou tokens nos seus endereços para começar.</p><button class="btn pri" data-v="recv">Ver meus endereços</button></div>`}`;
+  : d.errors.length && d.errors.length === d.nets.length ? `<div class="card gl" style="margin-top:16px;text-align:center"><i class="ti ti-wifi-off" style="font-size:28px" aria-hidden="true"></i><p style="margin:8px 0 4px">Não consegui carregar os saldos</p><p class="sm mut" style="margin:0 0 12px">Verifique a internet. Seus fundos continuam seguros na blockchain.</p><button class="btn pri" data-act="refresh">Tentar de novo</button></div>`
+  : `<div class="card gl" style="margin-top:16px;text-align:center"><i class="ti ti-wallet" style="font-size:28px" aria-hidden="true"></i><p style="margin:8px 0 4px">${d.watch ? 'Nenhum saldo nesses endereços' : 'Sua carteira está vazia'}</p><p class="sm mut" style="margin:0 0 12px">${d.watch ? 'Assim que houver saldo ele aparece aqui.' : 'Receba BTC ou tokens nos seus endereços para começar.'}</p><button class="btn pri" data-v="recv">Ver endereços</button></div>`}`;
 }
 
+// ---------- Enviar ----------
 function sendView() {
+  if (isWatch()) return `<h2>Enviar</h2>` + watchNotice('enviar');
   const d = S.data;
   if (!d) return `<h2>Enviar</h2><p class="mut">Carregando saldos…</p>`;
   const list = d.assets;
   const s = S.send;
-  if (s.i < 0 || !list[s.i]) { s.i = Math.max(0, list.findIndex((a) => a.num > 0)); }
+  if (s.i < 0 || !list[s.i]) s.i = Math.max(0, list.findIndex((a) => a.num > 0));
   const a = list[s.i];
   if (!a) return `<h2>Enviar</h2><p class="mut">Nenhum ativo disponível.</p>`;
   const isB = a.net === 'bitcoin';
   const n = s.max ? a.num : Number(normAmount(s.amt) || 0);
-  const p = d.prices[a.sym]?.brl;
+  const p = price(a.sym);
   return `<h2>Enviar</h2><div class="card gl">
   <div class="f"><label for="as">Ativo</label><select class="in" id="as">${list.map((x, i) => `<option value="${i}" ${i === s.i ? 'selected' : ''}>${esc(x.sym)} · ${esc(x.netName)} — saldo ${amt(x.amount, x.sym)}</option>`).join('')}</select></div>
   <div class="f"><label for="to">Endereço de destino (${isB ? 'Bitcoin' : esc(a.netName)})</label><input class="in mono" id="to" placeholder="${isB ? 'bc1q…' : '0x…'}" value="${esc(s.to)}" autocomplete="off" spellcheck="false"></div>
@@ -122,9 +146,8 @@ function sendView() {
 }
 
 function reviewDlg(r) {
-  const pr = S.data.prices;
-  const v = pr[r.sym] ? Number(r.amount) * pr[r.sym].brl : null;
-  const f = pr[r.feeSym] ? Number(r.fee) * pr[r.feeSym].brl : null;
+  const v = price(r.sym) ? Number(r.amount) * price(r.sym) : null;
+  const f = price(r.feeSym) ? Number(r.fee) * price(r.feeSym) : null;
   return `<div class="ov"><div class="dlg gl"><h2>Confirmar envio</h2>
   <div class="kv"><span class="mut">Envia</span><b class="v">${amt(r.amount, r.sym)} ${esc(r.sym)}</b></div>
   <div class="kv"><span class="mut">Valor</span><span class="v">${brl(v)}</span></div>
@@ -136,16 +159,96 @@ function reviewDlg(r) {
   <div style="display:flex;gap:8px;margin-top:8px"><button class="btn" data-act="close" style="flex:1">Cancelar</button><button class="btn pri" data-act="confirm" data-id="${esc(r.id)}" style="flex:1" ${S.busy ? 'disabled' : ''}>${S.busy ? '<i class="ti ti-loader-2 spin"></i>Enviando…' : 'Enviar agora'}</button></div></div></div>`;
 }
 
+// ---------- Receber ----------
+function recvNets() {
+  const a = S.data;
+  return NETS.filter(([k]) => (k === 'bitcoin' ? S.st.hasBtc : !!S.st.evmAddress) || (a && a.nets.includes(k)));
+}
+
 function recvView() {
+  const nets = recvNets();
+  if (!nets.length) return `<h2>Receber</h2><p class="mut">Esta carteira não tem endereços.</p>`;
+  if (!nets.some(([k]) => k === S.recvNet)) { S.recvNet = nets[0][0]; loadRecv(); }
   const r = S.recv;
   const isB = S.recvNet === 'bitcoin';
-  return `<h2>Receber</h2><div class="chips" style="margin-top:0">${NETS.map(([k, t]) => `<button class="chip ${S.recvNet === k ? 'on' : ''}" data-rnet="${k}">${t}</button>`).join('')}</div>
+  return `<h2>Receber</h2><div class="chips" style="margin-top:0">${nets.map(([k, t]) => `<button class="chip ${S.recvNet === k ? 'on' : ''}" data-rnet="${k}">${t}</button>`).join('')}</div>
   <div class="card gl" style="text-align:center">${r ? `<div class="qr">${r.svg}</div><div class="sm mut" style="margin-bottom:8px">${isB ? 'Bitcoin · SegWit nativo (bc1q)' : esc(NETN[S.recvNet]) + ' · mesmo endereço em todas as redes EVM'}</div>
     <div class="addr mono">${esc(r.address)}</div><div style="margin-top:12px"><button class="btn" data-act="copy" data-text="${esc(r.address)}"><i class="ti ti-copy"></i>Copiar endereço</button></div>` : '<p class="mut"><i class="ti ti-loader-2 spin"></i></p>'}</div>
   <p class="sm mut">${isB ? 'Envie somente BTC na rede Bitcoin. A cada recebimento a carteira mostra um endereço novo (mais privacidade); os antigos continuam funcionando.'
     : `Envie somente ativos da rede ${esc(NETN[S.recvNet])}. Escolha essa mesma rede em quem for enviar.`}</p>`;
 }
 
+// ---------- Trocar ----------
+function swapBal(asset) {
+  const a = S.data?.assets.find((x) => x.net === asset.net && (x.token || null) === (asset.token || null) && (asset.token || x.sym === asset.sym));
+  return a ? a : { amount: '0', num: 0 };
+}
+
+function swapView() {
+  if (isWatch()) return `<h2>Trocar</h2>` + watchNotice('trocar');
+  const list = S.swapAssets;
+  if (!list) return `<h2>Trocar</h2><p class="mut"><i class="ti ti-loader-2 spin"></i> Buscando pares disponíveis…</p>`;
+  if (list.error) return `<h2>Trocar</h2><div class="card gl"><p>Não consegui falar com o THORChain agora.</p><p class="sm mut">${esc(list.error)}</p><button class="btn" data-act="swap-reload">Tentar de novo</button></div>`;
+  const s = S.swap;
+  const byAsset = (id) => list.find((a) => a.asset === id);
+  if (!byAsset(s.from)) s.from = (list.find((a) => a.asset === 'BSC.BNB') || list[0]).asset;
+  if (!byAsset(s.to) || s.to === s.from) s.to = (list.find((a) => a.asset === 'BTC.BTC' && a.asset !== s.from) || list.find((a) => a.asset !== s.from)).asset;
+  const A = byAsset(s.from), B = byAsset(s.to);
+  const bal = swapBal(A);
+  const inNum = s.max ? bal.num : Number(normAmount(s.amt) || 0);
+  const e = s.est;
+  const outNum = e && !e.error ? Number(e.expectedOut) : 0;
+  const opt = (sel) => list.map((x) => `<option value="${esc(x.asset)}" ${x.asset === sel ? 'selected' : ''}>${esc(x.sym)} · ${esc(x.netName)}</option>`).join('');
+  const swaps = S.swaps || [];
+  const stLabel = (x) => x.status === 'done' ? '<span style="color:var(--up)">Concluída</span>' : x.status === 'refunded' ? '<span class="warn">Devolvida</span>'
+    : `<span class="warn">${['Enviada, aguardando o THORChain', 'Recebida pelo THORChain', 'Confirmada, trocando', 'Trocada, enviando'][x.stage || 0]}</span>`;
+  return `<h2>Trocar</h2>
+  <div class="card gl" style="margin-bottom:0;border-radius:14px">
+    <div style="display:flex;justify-content:space-between" class="sm mut"><span>Você envia</span><span>Saldo ${amt(bal.amount, A.sym)} · <a href="#" data-act="swap-max" style="color:inherit">${s.max ? 'Digitar valor' : 'Máx'}</a></span></div>
+    <div style="display:flex;gap:8px;margin-top:6px;align-items:center"><input class="in" id="samt" inputmode="decimal" placeholder="0,00" style="font-size:20px;height:44px;flex:1" value="${s.max ? 'Tudo' : esc(s.amt)}" ${s.max ? 'readonly' : ''}>
+      <select class="in" id="sfrom" style="width:170px;height:44px">${opt(s.from)}</select></div>
+    <div class="sm mut" style="margin-top:4px">${price(A.sym) && inNum ? '≈ ' + brl(inNum * price(A.sym)) : '&nbsp;'}</div>
+  </div>
+  <div style="display:flex;justify-content:center;margin:-10px 0;position:relative;z-index:1"><button class="btn" data-act="swap-flip" aria-label="Inverter" style="width:34px;height:34px;padding:0;border-radius:50%;background:var(--bg)"><i class="ti ti-arrows-down-up"></i></button></div>
+  <div class="card gl" style="border-radius:14px">
+    <div class="sm mut">Você recebe (estimado)</div>
+    <div style="display:flex;gap:8px;margin-top:6px;align-items:center"><div style="font-size:20px;font-weight:600;flex:1;min-height:44px;display:flex;align-items:center">${s.estBusy ? '<i class="ti ti-loader-2 spin"></i>' : outNum ? amt(e.expectedOut, B.sym) : '0'}</div>
+      <select class="in" id="sto" style="width:170px;height:44px">${opt(s.to)}</select></div>
+    <div class="sm mut" style="margin-top:4px">${outNum && price(B.sym) ? '≈ ' + brl(outNum * price(B.sym)) + ' · ' : ''}chega na sua ${esc(cur()?.name)} (${B.net === 'bitcoin' ? 'Bitcoin' : esc(B.netName)})</div>
+  </div>
+  ${e && !e.error && outNum ? `<div class="card gl" style="padding:4px 14px">
+    <div class="kv"><span class="mut">Cotação</span><span class="v">1 ${esc(A.sym)} = ${amt(outNum / inNum, B.sym)} ${esc(B.sym)}</span></div>
+    <div class="kv"><span class="mut">Taxa da troca</span><span class="v">${amt(e.swapFee, B.sym)} ${esc(B.sym)}${price(B.sym) ? ' · ' + brl(Number(e.swapFee) * price(B.sym)) : ''}</span></div>
+    <div class="kv"><span class="mut">Proteção de preço</span><span class="v">até 1% · senão devolve</span></div>
+    <div class="kv"><span class="mut">Tempo estimado</span><span class="v">${mins(e.seconds)}</span></div></div>` : ''}
+  ${e?.belowMin ? `<p class="warn">Valor mínimo para esse par: ~${amt(e.min, A.sym)} ${esc(A.sym)}.</p>` : ''}
+  <div class="err" id="err">${esc(s.err || (e?.error || ''))}</div>
+  <p class="sm mut" style="display:flex;gap:6px;align-items:center;margin:0 2px 10px"><i class="ti ti-route"></i>Via THORChain · ${B.net === 'bitcoin' ? 'BTC nativo, ' : ''}sem custódia</p>
+  <button class="btn pri" data-act="swap-review" style="width:100%;height:38px" ${s.busy ? 'disabled' : ''}>${s.busy ? '<i class="ti ti-loader-2 spin"></i>Preparando…' : 'Revisar troca'}</button>
+  ${swaps.length ? `<div class="list gl" style="margin-top:14px"><div class="sm mut" style="padding:10px 14px 0">Suas trocas</div>${swaps.map((x) => `<div class="row click" data-act="open" data-url="${esc(x.track)}">
+    <i class="ti ${x.status === 'pending' ? 'ti-loader-2 spin' : x.status === 'done' ? 'ti-circle-check' : 'ti-arrow-back-up'}" style="font-size:17px"></i>
+    <div><div>${amt(x.amountIn, x.fromSym)} ${esc(x.fromSym)} → ${esc(x.toSym)}</div><div class="sm">${stLabel(x)}</div></div>
+    <div class="r sm mut">${new Date(x.time * 1000).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div></div>`).join('')}</div>` : ''}`;
+}
+
+function swapDlg(q) {
+  const vIn = price(q.fromSym) ? Number(q.amountIn) * price(q.fromSym) : null;
+  const vOut = price(q.toSym) ? Number(q.expectedOut) * price(q.toSym) : null;
+  const fNet = price(q.netFeeSym) ? Number(q.netFee) * price(q.netFeeSym) : null;
+  const fSwap = price(q.swapFeeSym) ? Number(q.swapFee) * price(q.swapFeeSym) : null;
+  return `<div class="ov"><div class="dlg gl"><h2>Confirmar troca</h2>
+  <div class="kv"><span class="mut">Envia</span><b class="v">${amt(q.amountIn, q.fromSym)} ${esc(q.fromSym)} <span class="sm mut">(${esc(q.fromNet)})</span><br><span class="sm mut">${brl(vIn)}</span></b></div>
+  <div class="kv"><span class="mut">Recebe (estimado)</span><b class="v">${amt(q.expectedOut, q.toSym)} ${esc(q.toSym)} <span class="sm mut">(${esc(q.toNet)})</span><br><span class="sm mut">${brl(vOut)}</span></b></div>
+  <div class="kv" style="align-items:flex-start"><span class="mut">Chega em</span><span class="v mono" style="font-size:12px">${esc(q.dest)}</span></div>
+  <div class="kv"><span class="mut">Taxas</span><span class="v">${brl((fNet || 0) + (fSwap || 0))}<br><span class="sm mut">rede ${amt(q.netFee, q.netFeeSym)} ${esc(q.netFeeSym)} + troca ${amt(q.swapFee, q.swapFeeSym)} ${esc(q.swapFeeSym)}</span></span></div>
+  <div class="kv"><span class="mut">Tempo estimado</span><span class="v">${mins(q.seconds)}</span></div>
+  <p class="sm mut">Se o preço piorar mais de 1% até a troca acontecer, o THORChain devolve o valor (menos as taxas de rede).${q.approve ? ' Antes, uma transação rápida autoriza o uso do token — são duas assinaturas automáticas.' : ''}</p>
+  ${q.warning ? `<p class="warn">${esc(q.warning)}</p>` : ''}
+  <div class="err" id="err2"></div>
+  <div style="display:flex;gap:8px;margin-top:8px"><button class="btn" data-act="close" style="flex:1">Cancelar</button><button class="btn pri" data-act="swap-go" data-id="${esc(q.id)}" style="flex:1" ${S.busy ? 'disabled' : ''}>${S.busy ? `<i class="ti ti-loader-2 spin"></i>${q.approve ? 'Autorizando e enviando…' : 'Enviando…'}` : 'Trocar agora'}</button></div></div></div>`;
+}
+
+// ---------- Histórico ----------
 function histView() {
   const h = S.hist;
   const head = `<div style="display:flex;align-items:center"><h2>Histórico</h2><button class="btn sp" data-act="hist-reload" aria-label="Atualizar"><i class="ti ti-refresh ${S.histLoading ? 'spin' : ''}"></i></button></div>
@@ -153,7 +256,7 @@ function histView() {
   if (!h) return head + `<p class="mut"><i class="ti ti-loader-2 spin"></i> Buscando transações…</p>`;
   const rows = h.items.filter((t) => S.histNet === 'all' || t.net === S.histNet);
   const dt = (s) => new Date(s * 1000).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-  return head + `<div class="list gl">${rows.length ? rows.map((t, i) => `<div class="row click" data-act="open" data-url="${esc(t.url)}">
+  return head + `<div class="list gl">${rows.length ? rows.map((t) => `<div class="row click" data-act="open" data-url="${esc(t.url)}">
     <div class="ic"><i class="ti ${t.dir === 'in' ? 'ti-arrow-down-left' : 'ti-arrow-up-right'}"></i></div>
     <div><div style="font-weight:500">${t.dir === 'in' ? 'Recebido' : 'Enviado'} ${esc(t.sym)}</div><div class="sm mut">${esc(t.netName)} · ${dt(t.time)}${t.pending ? ' · <span class="warn">Pendente</span>' : ''}${t.failed ? ' · <span style="color:var(--down)">Falhou</span>' : ''}</div></div>
     <div class="r"><div style="color:${t.dir === 'in' ? 'var(--up)' : 'var(--ink)'}">${t.dir === 'in' ? '+' : '−'}${hide(amt(t.amount, t.sym))}</div><div class="sm mut"><i class="ti ti-external-link"></i></div></div></div>`).join('')
@@ -162,17 +265,24 @@ function histView() {
   ${h.bscNoKey && (S.histNet === 'all' || S.histNet === 'bsc') ? '<p class="sm mut"><i class="ti ti-info-circle"></i> Na BSC aparecem só os envios feitos por este app. Para ver tudo, adicione uma chave grátis da Etherscan em Ajustes.</p>' : ''}`;
 }
 
+// ---------- Ajustes ----------
 function cfgView() {
   const p = S.st.prefs;
   const d = S.data;
   const toks = S.tokens || [];
+  const a = cur();
   return `<h2>Ajustes</h2>
-  <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Seus endereços</div>
-    <div class="kv"><span>EVM (todas as redes)</span><span class="v mono sm">${esc(short(S.st.evmAddress))} <button class="btn" style="height:24px;padding:0 6px" data-act="copy" data-text="${esc(S.st.evmAddress)}" aria-label="Copiar"><i class="ti ti-copy"></i></button></span></div>
-    ${d ? `<div class="kv"><span>Bitcoin (atual)</span><span class="v mono sm">${esc(short(d.btcAddress))} <button class="btn" style="height:24px;padding:0 6px" data-act="copy" data-text="${esc(d.btcAddress)}" aria-label="Copiar"><i class="ti ti-copy"></i></button></span></div>` : ''}</div>
+  <div class="card gl"><div style="display:flex;align-items:center;margin-bottom:4px"><span class="sm mut">Carteiras</span><button class="btn sp" data-act="add-start" style="height:26px"><i class="ti ti-plus"></i>Adicionar</button></div>
+    ${S.st.accounts.map((x) => `<div class="kv"><span><i class="ti ${x.type === 'watch' ? 'ti-eye' : 'ti-key'}"></i> ${esc(x.name)} ${x.id === S.st.active ? '<span class="tag">Em uso</span>' : ''} ${x.type === 'watch' ? '<span class="sm mut">só ver</span>' : ''}</span>
+      <span class="v" style="display:flex;gap:4px">${x.id !== S.st.active ? `<button class="btn" style="height:26px" data-act="acc-use" data-id="${esc(x.id)}">Usar</button>` : ''}<button class="btn" style="height:26px;padding:0 8px" data-act="acc-ren" data-id="${esc(x.id)}" aria-label="Renomear"><i class="ti ti-pencil"></i></button><button class="btn" style="height:26px;padding:0 8px" data-act="acc-rm" data-id="${esc(x.id)}" aria-label="Remover"><i class="ti ti-trash"></i></button></span></div>`).join('')}</div>
+
+  <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Endereços de “${esc(a?.name)}”</div>
+    ${S.st.evmAddress ? `<div class="kv"><span>EVM (todas as redes)</span><span class="v mono sm">${esc(short(S.st.evmAddress))} <button class="btn" style="height:24px;padding:0 6px" data-act="copy" data-text="${esc(S.st.evmAddress)}" aria-label="Copiar"><i class="ti ti-copy"></i></button></span></div>` : ''}
+    ${d?.btcAddress ? `<div class="kv"><span>Bitcoin (atual)</span><span class="v mono sm">${esc(short(d.btcAddress))} <button class="btn" style="height:24px;padding:0 6px" data-act="copy" data-text="${esc(d.btcAddress)}" aria-label="Copiar"><i class="ti ti-copy"></i></button></span></div>` : ''}</div>
 
   <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Hardware wallet</div>
-    <div class="kv"><span><i class="ti ti-usb"></i> OneKey Pro e Classic</span><span class="mut sm">Chega na etapa 2</span></div></div>
+    <div class="kv"><span><i class="ti ti-usb"></i> OneKey Pro e Classic (assinar pelo aparelho)</span><span class="mut sm">Etapa 2</span></div>
+    <p class="sm mut" style="margin:6px 0 0">Enquanto isso, dá para acompanhar a OneKey como carteira “só visualizar”.</p></div>
 
   <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Tokens adicionados</div>
     ${toks.length ? toks.map((t) => `<div class="kv"><span>${esc(t.symbol)} <span class="mut sm">· ${esc(NETN[t.net])}</span></span><span class="v"><span class="mono sm mut">${esc(short(t.address))}</span> <button class="btn" style="height:24px;padding:0 6px" data-act="rmtoken" data-net="${esc(t.net)}" data-addr="${esc(t.address)}" aria-label="Remover"><i class="ti ti-trash"></i></button></span></div>`).join('') : '<p class="sm mut" style="margin:4px 0">USDT, USDC e BTCB já vêm incluídos. Adicione outros pelo contrato.</p>'}
@@ -187,33 +297,59 @@ function cfgView() {
     <p class="sm mut" style="margin:6px 0 0"><a href="#" data-act="eskeys" style="color:inherit">Criar chave grátis no site da Etherscan</a></p></div>
 
   <div class="card gl"><div class="sm mut" style="margin-bottom:4px">Segurança</div>
-    <div class="kv"><span>Ver frase de recuperação</span><button class="btn" data-act="seed">Mostrar</button></div>
+    ${a?.type === 'seed' ? `<div class="kv"><span>Ver frase de “${esc(a.name)}”</span><button class="btn" data-act="seed">Mostrar</button></div>` : ''}
     <div class="kv"><span>Trocar senha</span><button class="btn" data-act="pwdlg">Trocar</button></div>
-    <div class="kv"><span>Remover carteira deste computador</span><button class="btn danger" data-act="rmdlg">Remover</button></div></div>
-  <p class="sm mut">Carteira 1.0 · Endereços: BIP44 (EVM) e BIP84 (Bitcoin).</p>`;
+    <div class="kv"><span>Remover tudo deste computador</span><button class="btn danger" data-act="rmdlg">Remover</button></div></div>
+  <div class="card gl"><div class="kv"><span>Versão ${esc(S.version)}</span><button class="btn" data-act="upd-check">Procurar atualização</button></div><div class="sm mut" id="updmsg"></div></div>`;
 }
 
-function pwDlg(title, body, act, extra = '') {
+// ---------- Janelinhas ----------
+function pwDlg(title, body, act, extra = '', id = '') {
   return `<div class="ov"><div class="dlg gl"><h2>${title}</h2>${body}
-  <div class="f"><label for="dpw">Senha atual</label><input class="in" id="dpw" type="password" autocomplete="current-password"></div>${extra}
-  <div class="err" id="err2"></div><div style="display:flex;gap:8px"><button class="btn" data-act="close" style="flex:1">Cancelar</button><button class="btn pri" data-act="${act}" style="flex:1">Continuar</button></div></div></div>`;
+  <div class="f"><label for="dpw">Senha</label><input class="in" id="dpw" type="password" autocomplete="current-password"></div>${extra}
+  <div class="err" id="err2"></div><div style="display:flex;gap:8px"><button class="btn" data-act="close" style="flex:1">Cancelar</button><button class="btn pri" data-act="${act}" data-id="${esc(id)}" style="flex:1">Continuar</button></div></div></div>`;
+}
+
+function accountsDlg() {
+  return `<div class="ov"><div class="dlg gl" style="text-align:left"><h2>Carteiras</h2>
+  ${S.st.accounts.map((x) => `<button class="nav ${x.id === S.st.active ? 'on' : ''}" data-act="acc-use" data-id="${esc(x.id)}"><i class="ti ${x.type === 'watch' ? 'ti-eye' : 'ti-key'}"></i><span style="flex:1">${esc(x.name)}</span>${x.type === 'watch' ? '<span class="tag">Só ver</span>' : ''}${x.id === S.st.active ? '<i class="ti ti-check"></i>' : ''}</button>`).join('')}
+  <div style="border-top:1px solid var(--line);margin:10px 0 0;padding-top:10px"><button class="btn" data-act="add-start" style="width:100%"><i class="ti ti-plus"></i>Adicionar carteira</button></div></div></div>`;
+}
+
+function addDlg() {
+  const a = S.add;
+  const box = (h) => `<div class="ov"><div class="dlg gl">${h}</div></div>`;
+  const foot = (act, label) => `<div class="err" id="err2"></div><div style="display:flex;gap:8px;margin-top:6px"><button class="btn" data-act="close" style="flex:1">Cancelar</button><button class="btn pri" data-act="${act}" style="flex:1" ${S.busy ? 'disabled' : ''}>${S.busy ? '<i class="ti ti-loader-2 spin"></i>' : label}</button></div>`;
+  const nameF = `<div class="f"><label for="aname">Nome</label><input class="in" id="aname" maxlength="40" value="${esc(a.name || '')}" placeholder="Reserva"></div>`;
+  if (a.step === 'choose') return box(`<h2>Adicionar carteira</h2><div style="display:flex;flex-direction:column;gap:8px">
+    <button class="btn" data-act="add-new" style="height:38px"><i class="ti ti-plus"></i>Criar nova (12 palavras)</button>
+    <button class="btn" data-act="add-imp" style="height:38px"><i class="ti ti-download"></i>Importar frase de recuperação</button>
+    <button class="btn" data-act="add-watch" style="height:38px"><i class="ti ti-eye"></i>Só visualizar (endereço ou zpub)</button></div>
+    <button class="btn" data-act="close" style="width:100%;margin-top:12px">Cancelar</button>`);
+  if (a.step === 'new') return box(`<h2>Nova carteira</h2>${nameF}<p class="warn"><i class="ti ti-alert-triangle"></i> Anote as 12 palavras em papel, na ordem. Elas são diferentes das da sua outra carteira.</p>${words(a.phrase)}
+    <label class="sm" style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="ck"> Anotei as 12 palavras em papel</label>${foot('add-new-next', 'Continuar')}`);
+  if (a.step === 'check') return box(`<h2>Confirme a frase</h2>${askFields(a.ask)}${foot('add-new-save', 'Criar carteira')}`);
+  if (a.step === 'imp') return box(`<h2>Importar carteira</h2>${nameF}<div class="f"><label for="ph">Frase de recuperação</label><textarea class="in mono" id="ph" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></div>${foot('add-imp-save', 'Importar')}`);
+  if (a.step === 'watch') return box(`<h2>Só visualizar</h2>${watchFields}${foot('add-watch-save', 'Adicionar')}`);
+  return '';
 }
 
 // ---------- Desenho e navegação ----------
 function draw() {
   document.documentElement.dataset.t = S.st?.prefs?.theme === 'light' ? 'light' : '';
   const keep = document.activeElement?.id;
+  const selStart = document.activeElement?.selectionStart;
   let h = '';
   if (S.screen === 'onb') h = onb();
   else if (S.screen === 'unlock') h = unlockView();
-  else if (S.screen === 'app') h = shell(({ home, send: sendView, recv: recvView, hist: histView, cfg: cfgView })[S.v]()) + S.ov;
+  else if (S.screen === 'app') h = shell(({ home, send: sendView, recv: recvView, swap: swapView, hist: histView, cfg: cfgView })[S.v]()) + (S.add ? addDlg() : S.ov);
   $('root').innerHTML = h;
-  if (keep && $(keep) && !S.ov) $(keep).focus();
+  if (keep && $(keep) && !S.ov && !S.add) { $(keep).focus(); try { if (selStart != null) $(keep).setSelectionRange(selStart, selStart); } catch {} }
   if (S.screen === 'unlock' && $('upw')) $('upw').focus();
 }
 
 // redesenha sem apagar o que a pessoa está digitando numa janelinha
-function soft() { if (!document.querySelector('.dlg input')) draw(); }
+function soft() { if (!document.querySelector('.dlg input, .dlg textarea')) draw(); }
 
 async function refresh() {
   if (S.loading) return;
@@ -224,27 +360,53 @@ async function refresh() {
 
 async function loadHist() {
   S.histLoading = true; soft();
-  try { S.hist = await call('history', 'all'); } catch (e) { S.hist = { items: [], errors: [], bscNoKey: false }; }
+  try { S.hist = await call('history'); } catch { S.hist = { items: [], errors: [], bscNoKey: false }; }
   S.histLoading = false; soft();
 }
 
 async function loadRecv() {
-  S.recv = null; draw();
+  if (!S.recvNet) return;
+  S.recv = null; soft();
   const r = await api.receive(S.recvNet);
-  S.recv = r.ok ? r.data : null; draw();
+  S.recv = r.ok ? r.data : null; soft();
+}
+
+async function loadSwap() {
+  if (isWatch()) return;
+  if (!S.swapAssets || S.swapAssets.error) {
+    try { S.swapAssets = await call('swapAssets'); } catch (e) { S.swapAssets = { error: e.message }; }
+  }
+  try { S.swaps = await call('swapList'); } catch { /* fica sem lista */ }
+  soft();
+}
+
+let estTimer;
+function estimate() {
+  clearTimeout(estTimer);
+  const s = S.swap;
+  const v = s.max ? null : normAmount(s.amt);
+  if (!s.max && !(Number(v) > 0)) { s.est = null; return soft(); }
+  estTimer = setTimeout(async () => {
+    let amount = v;
+    if (s.max) { const b = swapBal(S.swapAssets.find((a) => a.asset === s.from)); amount = String(b.num * 0.98); }
+    s.estBusy = true; soft();
+    try { s.est = await call('swapEstimate', { from: s.from, to: s.to, amount }); } catch (e) { s.est = { error: e.message }; }
+    s.estBusy = false; soft();
+  }, 700);
 }
 
 function go(v) {
-  S.v = v; S.ov = '';
+  S.v = v; S.ov = ''; S.add = null;
   if (v === 'hist' && !S.hist) loadHist();
-  if (v === 'recv') loadRecv();
-  if (v === 'cfg') call('listTokens').then((t) => { S.tokens = t; draw(); });
+  if (v === 'recv') { S.recvNet ||= recvNets()[0]?.[0]; loadRecv(); }
+  if (v === 'swap') loadSwap();
+  if (v === 'cfg') call('listTokens').then((t) => { S.tokens = t; soft(); });
   draw(); scrollTo(0, 0);
 }
 
 async function toLock() {
   await call('lock').catch(() => {});
-  Object.assign(S, { screen: 'unlock', data: null, hist: null, recv: null, ov: '', v: 'home', send: { i: -1, to: '', amt: '', max: false, speed: 1, busy: false, err: '' } });
+  Object.assign(S, { screen: 'unlock', data: null, hist: null, recv: null, recvNet: null, ov: '', add: null, v: 'home', send: blankSend(), swap: blankSwap(), swaps: null });
   draw();
 }
 
@@ -252,56 +414,111 @@ async function enterApp() {
   S.st = await call('status');
   S.screen = 'app'; S.v = 'home'; draw();
   refresh();
+  api.appVersion().then((r) => { S.version = r.data; });
+  api.checkUpdate().then((r) => { if (r.ok && r.data) { S.update = r.data; soft(); } });
+}
+
+async function switchTo(id) {
+  S.st = await call('setActive', id);
+  Object.assign(S, { data: null, hist: null, recv: null, recvNet: null, ov: '', add: null, send: blankSend(), swap: blankSwap(), swaps: null, homeNet: 'all' });
+  go(S.v === 'cfg' ? 'cfg' : 'home');
+  refresh();
+}
+
+async function afterAdd(st) {
+  S.st = st; S.busy = false; S.add = null;
+  Object.assign(S, { data: null, hist: null, recv: null, recvNet: null, send: blankSend(), swap: blankSwap(), swaps: null });
+  go('home'); refresh();
 }
 
 async function setPref(o) { S.st.prefs = await call('setPrefs', o); draw(); }
-
 function showErr(id, msg) { const e = $(id); if (e) e.textContent = msg; }
+function readPw() {
+  const a = $('pw1').value, b = $('pw2').value;
+  if (a.length < 8) throw new Error('A senha precisa ter pelo menos 8 caracteres.');
+  if (a !== b) throw new Error('As senhas não são iguais.');
+  return a;
+}
+const watchInput = () => ({ name: $('wname').value, evm: $('wevm').value, btc: $('wbtc').value });
+
+async function busyRun(errId, fn) {
+  S.busy = true; draw();
+  try { await fn(); } catch (e) { S.busy = false; draw(); showErr(errId, e.message); return; }
+  S.busy = false;
+}
 
 // ---------- Ações ----------
 const actions = {
-  'onb-new': () => { S.onb = { step: 'pw', mode: 'new' }; draw(); },
+  'onb-new': () => { S.onb = { step: 'pw' }; draw(); },
   'onb-imp': () => { S.onb = { step: 'imp' }; draw(); },
-  'onb-back': () => { S.onb = { step: S.onb.step === 'words' ? 'pw' : 'start', mode: S.onb.mode }; draw(); },
-  'onb-pw': async () => {
-    const a = $('pw1').value, b = $('pw2').value;
-    if (a.length < 8) return showErr('err', 'A senha precisa ter pelo menos 8 caracteres.');
-    if (a !== b) return showErr('err', 'As senhas não são iguais.');
-    S.onb = { step: 'words', pw: a, phrase: await call('newMnemonic') }; draw();
-  },
+  'onb-watch': () => { S.onb = { step: 'watch' }; draw(); },
+  'onb-back': () => { S.onb = { step: S.onb.step === 'words' ? 'pw' : 'start' }; draw(); },
+  'onb-pw': async () => { try { const pw = readPw(); S.onb = { step: 'words', pw, phrase: await call('newMnemonic') }; draw(); } catch (e) { showErr('err', e.message); } },
   'onb-words': () => {
     if (!$('ck').checked) return showErr('err', 'Marque a caixa depois de anotar as palavras.');
-    const ask = []; while (ask.length < 3) { const n = Math.floor(Math.random() * 12); if (!ask.includes(n)) ask.push(n); }
-    S.onb.step = 'check'; S.onb.ask = ask.sort((x, y) => x - y); draw();
+    S.onb.step = 'check'; S.onb.ask = pickAsk(); draw();
   },
   'onb-showwords': () => { S.onb.step = 'words'; draw(); },
-  'onb-check': async () => {
+  'onb-check': () => {
     const w = S.onb.phrase.split(' ');
     if (!S.onb.ask.every((n) => $('w' + n).value.trim().toLowerCase() === w[n])) return showErr('err', 'Alguma palavra não confere. Confira no papel.');
-    S.busy = true; draw();
-    try { await call('create', S.onb.phrase, S.onb.pw, false); S.onb = { step: 'start' }; S.busy = false; await enterApp(); }
-    catch (e) { S.busy = false; draw(); showErr('err', e.message); }
+    busyRun('err', async () => { await call('create', S.onb.pw, { kind: 'seed', phrase: S.onb.phrase, imported: false }); S.onb = { step: 'start' }; S.busy = false; await enterApp(); });
   },
   'onb-import': async () => {
-    const ph = $('ph').value, a = $('pw1').value, b = $('pw2').value;
-    if (!(await call('validMnemonic', ph))) return showErr('err', 'Frase inválida. Confira as palavras, a ordem e a grafia.');
-    if (a.length < 8) return showErr('err', 'A senha precisa ter pelo menos 8 caracteres.');
-    if (a !== b) return showErr('err', 'As senhas não são iguais.');
-    S.busy = true; draw();
-    try { await call('create', ph, a, true); S.busy = false; await enterApp(); }
-    catch (e) { S.busy = false; draw(); showErr('err', e.message); }
+    const ph = $('ph').value;
+    let pw;
+    try { if (!(await call('validMnemonic', ph))) throw new Error('Frase inválida. Confira as palavras, a ordem e a grafia.'); pw = readPw(); } catch (e) { return showErr('err', e.message); }
+    busyRun('err', async () => { await call('create', pw, { kind: 'seed', phrase: ph, imported: true }); S.busy = false; await enterApp(); });
   },
-  unlock: async () => {
+  'onb-watchgo': () => {
+    let pw; const w = watchInput();
+    try { pw = readPw(); } catch (e) { return showErr('err', e.message); }
+    busyRun('err', async () => { await call('create', pw, { kind: 'watch', ...w }); S.busy = false; await enterApp(); });
+  },
+  unlock: () => {
     const pw = $('upw').value;
     if (!pw) return showErr('err', 'Digite a senha.');
-    S.busy = true; draw();
-    try { await call('unlock', pw); S.busy = false; await enterApp(); }
-    catch (e) { S.busy = false; draw(); showErr('err', e.message); }
+    busyRun('err', async () => { await call('unlock', pw); S.busy = false; await enterApp(); });
   },
   lock: () => toLock(),
   refresh: () => refresh(),
   hide: () => setPref({ hide: !S.st.prefs.hide }),
   theme: () => setPref({ theme: S.st.prefs.theme === 'light' ? 'dark' : 'light' }),
+  accounts: () => { S.ov = accountsDlg(); draw(); },
+  'acc-use': (el) => { if (el.dataset.id === S.st.active) { S.ov = ''; return draw(); } switchTo(el.dataset.id); },
+  'acc-ren': (el) => {
+    const x = S.st.accounts.find((a) => a.id === el.dataset.id);
+    S.ov = `<div class="ov"><div class="dlg gl"><h2>Renomear</h2><div class="f"><label for="rn">Nome</label><input class="in" id="rn" maxlength="40" value="${esc(x.name)}"></div>
+      <div style="display:flex;gap:8px"><button class="btn" data-act="close" style="flex:1">Cancelar</button><button class="btn pri" data-act="acc-ren-save" data-id="${esc(x.id)}" style="flex:1">Salvar</button></div></div></div>`;
+    draw(); $('rn').select();
+  },
+  'acc-ren-save': async (el) => { S.st = await call('renameAccount', el.dataset.id, $('rn').value); S.ov = ''; draw(); },
+  'acc-rm': (el) => {
+    const x = S.st.accounts.find((a) => a.id === el.dataset.id);
+    S.ov = pwDlg(`Remover “${esc(x.name)}”`, x.type === 'seed'
+      ? '<p class="warn"><i class="ti ti-alert-triangle"></i> Sem as 12 palavras dessa carteira anotadas, o dinheiro dela fica inacessível. Confirme que você tem a frase antes.</p>'
+      : '<p class="sm mut">É só uma carteira de visualização: nenhum dinheiro é afetado.</p>', 'acc-rm-go', '', x.id);
+    draw(); $('dpw').focus();
+  },
+  'acc-rm-go': async (el) => {
+    try { S.st = await call('removeAccount', el.dataset.id, $('dpw').value); S.ov = ''; Object.assign(S, { data: null, hist: null, recv: null, recvNet: null, swaps: null }); go('cfg'); refresh(); }
+    catch (e) { showErr('err2', e.message); }
+  },
+  'add-start': () => { S.ov = ''; S.add = { step: 'choose' }; draw(); },
+  'add-new': async () => { S.add = { step: 'new', phrase: await call('newMnemonic'), name: '' }; draw(); },
+  'add-imp': () => { S.add = { step: 'imp' }; draw(); },
+  'add-watch': () => { S.add = { step: 'watch' }; draw(); },
+  'add-new-next': () => {
+    if (!$('ck').checked) return showErr('err2', 'Marque a caixa depois de anotar as palavras.');
+    S.add.name = $('aname').value; S.add.step = 'check'; S.add.ask = pickAsk(); draw();
+  },
+  'add-new-save': () => {
+    const w = S.add.phrase.split(' ');
+    if (!S.add.ask.every((n) => $('w' + n).value.trim().toLowerCase() === w[n])) return showErr('err2', 'Alguma palavra não confere. Confira no papel.');
+    busyRun('err2', async () => afterAdd(await call('addSeedAccount', S.add.phrase, S.add.name || 'Nova carteira', false)));
+  },
+  'add-imp-save': () => { const n = $('aname').value, ph = $('ph').value; busyRun('err2', async () => afterAdd(await call('addSeedAccount', ph, n || 'Importada', true))); },
+  'add-watch-save': () => { const w = watchInput(); busyRun('err2', async () => afterAdd(await call('addWatchAccount', w))); },
   max: () => { S.send.max = !S.send.max; S.send.err = ''; draw(); },
   review: async () => {
     const s = S.send, a = S.data.assets[s.i];
@@ -312,7 +529,7 @@ const actions = {
     s.err = ''; s.busy = true; draw();
     try {
       const r = await call('prepare', { net: a.net, token: a.token, to: s.to, amount: v, max: s.max, speed: s.speed });
-      s.busy = false; S.ov = reviewDlg(r); S.review = r; draw();
+      s.busy = false; S.review = r; S.ov = reviewDlg(r); draw();
     } catch (e) { s.busy = false; s.err = e.message; draw(); }
   },
   confirm: async (el) => {
@@ -320,16 +537,35 @@ const actions = {
     try {
       const r = await call('confirm', el.dataset.id);
       S.busy = false;
-      S.ov = `<div class="ov"><div class="dlg gl" style="text-align:center"><i class="ti ti-circle-check" style="font-size:44px;color:var(--up)"></i><h2 style="margin:8px 0 4px">Enviado</h2>
-        <p class="sm mut">${amt(S.review.amount, S.review.sym)} ${esc(S.review.sym)} a caminho na rede ${esc(S.review.netName)}.</p>
-        <p class="mono sm mut" style="word-break:break-all">${esc(r.hash)}</p>
-        <div style="display:flex;gap:8px;justify-content:center"><button class="btn" data-act="open" data-url="${esc(r.url)}"><i class="ti ti-external-link"></i>Ver no explorador</button><button class="btn pri" data-act="sent-done">Ok</button></div></div></div>`;
-      S.send = { i: S.send.i, to: '', amt: '', max: false, speed: 1, busy: false, err: '' };
+      S.ov = doneDlg('Enviado', `${amt(S.review.amount, S.review.sym)} ${esc(S.review.sym)} a caminho na rede ${esc(S.review.netName)}.`, r, 'sent-done');
+      S.send = { ...blankSend(), i: S.send.i };
       draw();
     } catch (e) { S.busy = false; S.ov = reviewDlg(S.review); draw(); showErr('err2', e.message); }
   },
   'sent-done': () => { S.ov = ''; S.hist = null; go('hist'); setTimeout(refresh, 4000); },
-  close: () => { S.ov = ''; S.busy = false; draw(); },
+  'swap-max': () => { S.swap.max = !S.swap.max; S.swap.err = ''; estimate(); draw(); },
+  'swap-flip': () => { const s = S.swap; [s.from, s.to] = [s.to, s.from]; s.amt = ''; s.max = false; s.est = null; draw(); },
+  'swap-reload': () => { S.swapAssets = null; draw(); loadSwap(); },
+  'swap-review': async () => {
+    const s = S.swap;
+    const v = s.max ? null : normAmount(s.amt);
+    if (!s.max && !(Number(v) > 0)) { s.err = 'Informe uma quantidade válida.'; return draw(); }
+    s.err = ''; s.busy = true; draw();
+    try { const q = await call('swapQuote', { from: s.from, to: s.to, amount: v, max: s.max, speed: 1 }); s.busy = false; S.squote = q; S.ov = swapDlg(q); draw(); }
+    catch (e) { s.busy = false; s.err = e.message; draw(); }
+  },
+  'swap-go': async (el) => {
+    S.busy = true; S.ov = swapDlg(S.squote); draw();
+    try {
+      const r = await call('confirm', el.dataset.id);
+      S.busy = false;
+      S.ov = doneDlg('Troca enviada', `${amt(S.squote.amountIn, S.squote.fromSym)} ${esc(S.squote.fromSym)} → ${esc(S.squote.toSym)}. Em ${mins(S.squote.seconds)} o ${esc(S.squote.toSym)} chega na sua carteira; acompanhe em “Suas trocas”.`, { ...r, url: r.track || r.url }, 'swap-done');
+      S.swap = { ...blankSwap(), from: S.swap.from, to: S.swap.to };
+      draw();
+    } catch (e) { S.busy = false; S.ov = swapDlg(S.squote); draw(); showErr('err2', e.message); }
+  },
+  'swap-done': () => { S.ov = ''; S.hist = null; loadSwap(); draw(); setTimeout(refresh, 5000); },
+  close: () => { S.ov = ''; S.add = null; S.busy = false; draw(); },
   copy: async (el) => { await api.copy(el.dataset.text); const old = el.innerHTML; el.innerHTML = '<i class="ti ti-check"></i>' + (old.includes('Copiar') ? 'Copiado' : ''); setTimeout(() => { if (el.isConnected) el.innerHTML = old; }, 1500); },
   open: (el) => api.open(el.dataset.url),
   'hist-reload': () => loadHist(),
@@ -338,31 +574,39 @@ const actions = {
   addtoken: async () => {
     const net = $('tnet').value, addr = $('taddr').value.trim();
     if (!addr) return showErr('terr', 'Cole o endereço do contrato.');
-    try { await call('addToken', net, addr); S.tokens = await call('listTokens'); draw(); refresh(); }
+    try { await call('addToken', net, addr); S.tokens = await call('listTokens'); S.swapAssets = null; draw(); refresh(); }
     catch (e) { showErr('terr', e.message); }
   },
-  rmtoken: async (el) => { await call('removeToken', el.dataset.net, el.dataset.addr); S.tokens = await call('listTokens'); draw(); refresh(); },
+  rmtoken: async (el) => { await call('removeToken', el.dataset.net, el.dataset.addr); S.tokens = await call('listTokens'); S.swapAssets = null; draw(); refresh(); },
   seed: () => { S.ov = pwDlg('Ver frase de recuperação', '<p class="warn"><i class="ti ti-alert-triangle"></i> Confira se ninguém está vendo sua tela.</p>', 'seed-show'); draw(); $('dpw').focus(); },
   'seed-show': async () => {
-    try {
-      const ph = await call('revealSeed', $('dpw').value);
-      S.ov = `<div class="ov"><div class="dlg gl"><h2>Frase de recuperação</h2><div class="words">${ph.split(' ').map((w, i) => `<div><span>${i + 1}</span>${esc(w)}</div>`).join('')}</div><button class="btn pri" data-act="close" style="width:100%">Fechar</button></div></div>`;
-      draw();
-    } catch (e) { showErr('err2', e.message); }
+    try { const ph = await call('revealSeed', $('dpw').value, S.st.active); S.ov = `<div class="ov"><div class="dlg gl"><h2>Frase de “${esc(cur()?.name)}”</h2>${words(ph)}<button class="btn pri" data-act="close" style="width:100%">Fechar</button></div></div>`; draw(); }
+    catch (e) { showErr('err2', e.message); }
   },
   pwdlg: () => { S.ov = pwDlg('Trocar senha', '', 'pw-save', `<div class="f"><label for="npw1">Nova senha</label><input class="in" id="npw1" type="password" autocomplete="new-password"></div><div class="f"><label for="npw2">Repita a nova senha</label><input class="in" id="npw2" type="password" autocomplete="new-password"></div>`); draw(); $('dpw').focus(); },
   'pw-save': async () => {
-    const a = $('npw1').value, b = $('npw2').value;
-    if (a !== b) return showErr('err2', 'As senhas novas não são iguais.');
-    try { await call('changePassword', $('dpw').value, a); S.ov = ''; draw(); } catch (e) { showErr('err2', e.message); }
+    if ($('npw1').value !== $('npw2').value) return showErr('err2', 'As senhas novas não são iguais.');
+    try { await call('changePassword', $('dpw').value, $('npw1').value); S.ov = ''; draw(); } catch (e) { showErr('err2', e.message); }
   },
-  rmdlg: () => { S.ov = pwDlg('Remover carteira', '<p class="warn"><i class="ti ti-alert-triangle"></i> Isso apaga a carteira deste computador. Sem a frase de 12 palavras anotada, o dinheiro fica perdido para sempre.</p>', 'rm-go', '<div class="f"><label for="cf">Digite APAGAR para confirmar</label><input class="in" id="cf" autocomplete="off"></div>'); draw(); $('dpw').focus(); },
+  rmdlg: () => { S.ov = pwDlg('Remover tudo', '<p class="warn"><i class="ti ti-alert-triangle"></i> Isso apaga todas as carteiras deste computador. Sem as frases de 12 palavras anotadas, o dinheiro fica perdido para sempre.</p>', 'rm-go', '<div class="f"><label for="cf">Digite APAGAR para confirmar</label><input class="in" id="cf" autocomplete="off"></div>'); draw(); $('dpw').focus(); },
   'rm-go': async () => {
     if ($('cf').value.trim() !== 'APAGAR') return showErr('err2', 'Digite APAGAR para confirmar.');
     try { await call('removeWallet', $('dpw').value); S.st = await call('status'); Object.assign(S, { screen: 'onb', onb: { step: 'start' }, ov: '', data: null, hist: null }); draw(); }
     catch (e) { showErr('err2', e.message); }
   },
+  'upd-hide': () => { S.update = null; draw(); },
+  'upd-check': async () => {
+    showErr('updmsg', 'Procurando…');
+    const r = await api.checkUpdate();
+    if (r.ok && r.data) { S.update = r.data; draw(); } else showErr('updmsg', 'Você já está na versão mais recente.');
+  },
 };
+
+function doneDlg(title, text, r, act) {
+  return `<div class="ov"><div class="dlg gl" style="text-align:center"><i class="ti ti-circle-check" style="font-size:44px;color:var(--up)"></i><h2 style="margin:8px 0 4px">${title}</h2>
+    <p class="sm mut">${text}</p><p class="mono sm mut" style="word-break:break-all">${esc(r.hash)}</p>
+    <div style="display:flex;gap:8px;justify-content:center"><button class="btn" data-act="open" data-url="${esc(r.url)}"><i class="ti ti-external-link"></i>Acompanhar</button><button class="btn pri" data-act="${act}">Ok</button></div></div></div>`;
+}
 
 document.addEventListener('click', (e) => {
   const t = e.target.closest('[data-v],[data-act],[data-hnet],[data-hinet],[data-rnet],[data-speed]');
@@ -382,36 +626,45 @@ document.addEventListener('input', (e) => {
   if (id === 'to') S.send.to = e.target.value;
   if (id === 'amt' && !S.send.max) {
     S.send.amt = e.target.value;
-    const a = S.data?.assets[S.send.i], p = a && S.data.prices[a.sym]?.brl;
+    const a = S.data?.assets[S.send.i], p = a && price(a.sym);
     if ($('amtbrl') && p) $('amtbrl').textContent = '≈ ' + brl(Number(normAmount(e.target.value) || 0) * p);
   }
+  if (id === 'samt' && !S.swap.max) { S.swap.amt = e.target.value; S.swap.err = ''; estimate(); }
 });
 
 document.addEventListener('change', (e) => {
-  if (e.target.id === 'as') { S.send.i = +e.target.value; S.send.amt = ''; S.send.max = false; S.send.err = ''; draw(); }
-  if (e.target.id === 'lockMin') setPref({ lockMin: +e.target.value });
+  const id = e.target.id;
+  if (id === 'as') { S.send.i = +e.target.value; S.send.amt = ''; S.send.max = false; S.send.err = ''; draw(); }
+  if (id === 'lockMin') setPref({ lockMin: +e.target.value });
+  if (id === 'sfrom' || id === 'sto') {
+    const s = S.swap;
+    const v = e.target.value;
+    if (id === 'sfrom') { if (v === s.to) s.to = s.from; s.from = v; s.amt = ''; s.max = false; } else { if (v === s.from) s.from = s.to; s.to = v; }
+    s.est = null; s.err = ''; draw(); estimate();
+  }
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && S.ov && !S.busy) return actions.close();
+  if (e.key === 'Escape' && (S.ov || S.add) && !S.busy) return actions.close();
   if (e.key !== 'Enter' || e.target.tagName === 'TEXTAREA') return;
   if (e.target.id === 'upw') actions.unlock();
-  else if (e.target.id === 'dpw' || e.target.id === 'npw2' || e.target.id === 'cf') { const b = document.querySelector('.dlg .btn.pri'); if (b) b.click(); }
+  else if (e.target.closest('.dlg')) { const b = e.target.closest('.dlg').querySelector('.btn.pri'); if (b) b.click(); }
 });
 
-// Bloqueio automático por inatividade
+// Bloqueio automático por inatividade e atualização periódica
 let lastAct = Date.now();
 ['mousemove', 'keydown', 'click', 'wheel'].forEach((ev) => document.addEventListener(ev, () => { lastAct = Date.now(); }, { passive: true }));
 setInterval(() => {
   if (S.screen !== 'app' || S.busy) return;
-  if (Date.now() - lastAct > (S.st.prefs.lockMin || 5) * 60000) toLock();
-  else if (S.v === 'home' && Date.now() - (S.lastRefresh || 0) > 90000) { S.lastRefresh = Date.now(); refresh(); }
+  if (Date.now() - lastAct > (S.st.prefs.lockMin || 5) * 60000) return toLock();
+  if (S.v === 'home' && Date.now() - (S.lastRefresh || 0) > 90000) refresh();
+  if (S.v === 'swap' && (S.swaps || []).some((x) => x.status === 'pending') && Date.now() - (S.lastSwapPoll || 0) > 30000) { S.lastSwapPoll = Date.now(); loadSwap(); }
 }, 15000);
 
 (async () => {
   S.st = await call('status');
   S.screen = S.st.exists ? (S.st.unlocked ? 'app' : 'unlock') : 'onb';
   draw();
-  if (S.screen === 'app') refresh();
+  if (S.screen === 'app') enterApp();
 })();
 }

@@ -23,6 +23,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Definir versão 1.0.N
+        shell: bash
+        run: npm version "1.0.${{ github.run_number }}" --no-git-tag-version --allow-same-version
       - name: Gerar app do Mac
         if: runner.os == 'macOS'
         run: npm run dist:mac
@@ -41,8 +44,8 @@ jobs:
       - name: Publicar na página de Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ github.run_number }}
-          name: Carteira (build ${{ github.run_number }})
+          tag_name: v1.0.${{ github.run_number }}
+          name: Carteira 1.0.${{ github.run_number }}
           files: |
             dist/*.dmg
             dist/*.exe

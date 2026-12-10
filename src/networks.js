@@ -61,4 +61,13 @@ const PRICE_IDS = {
   POL: 'polygon-ecosystem-token', USDT: 'tether', USDC: 'usd-coin',
 };
 
-module.exports = { EVM, BTC, PRICE_IDS };
+// Trocas entre redes pelo THORChain (sem custódia)
+const THOR = {
+  apis: ['https://gateway.liquify.com/chain/thorchain_api', 'https://thornode.ninerealms.com'],
+  chains: { BTC: 'bitcoin', BSC: 'bsc', ETH: 'ethereum', BASE: 'base' },
+  toleranceBps: 100, // proteção de preço: até 1%; acima disso a troca é devolvida
+  gasReserve: { bsc: '0.002', ethereum: '0.004', base: '0.0003' },
+  tracker: 'https://runescan.io/tx',
+};
+
+module.exports = { EVM, BTC, PRICE_IDS, THOR };
