@@ -117,3 +117,17 @@ const t = async (name, fn) => { await fn(); n++; console.log('ok -', name); };
   fs.rmSync(dir, { recursive: true, force: true });
   console.log(`\n${n} testes da Solana passaram`);
 })().catch((e) => { console.error('FALHOU:', e); process.exit(1); });
+
+// ---- Endereços da mesma frase ----
+{
+  const os = require('os'), fs = require('fs'), path = require('path');
+  const { Wallet } = require('../src/wallet.js');
+  const w = new Wallet(fs.mkdtempSync(path.join(os.tmpdir(), 'wa')));
+  w.create('senha-forte-123', { kind: 'import', phrase: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about', imported: true });
+  const a = w.newAddress();
+  const x = a.list[1];
+  const ok = x.evm === '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0' && x.sol === 'Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb'
+    && w.status().evmAddress === x.evm && w._ctx().id === 'main#1' && w.dcaDestinations().length === 2;
+  w.useAddress(0);
+  console.log((ok && w.status().evmAddress === '0x9858EfFD232B4033E47d90003D41EC34EcaEda94' ? 'ok' : 'not ok') + ' - Endereço 2 da mesma frase igual à MetaMask/Phantom; troca e volta');
+}

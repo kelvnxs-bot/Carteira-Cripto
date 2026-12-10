@@ -75,10 +75,11 @@ function decryptSeed(vault, password) {
 
 const normPhrase = (p) => String(p || '').trim().toLowerCase().split(/\s+/).join(' ');
 
-function deriveKeys(phrase) {
-  const evm = ethers.HDNodeWallet.fromPhrase(phrase, undefined, EVM_PATH);
+// i = número do endereço na mesma frase (0, 1, 2…), na mesma ordem da MetaMask, Sparrow e Phantom
+function deriveKeys(phrase, i = 0) {
+  const evm = ethers.HDNodeWallet.fromPhrase(phrase, undefined, i ? `m/44'/60'/0'/0/${i}` : EVM_PATH);
   const seed = Buffer.from(ethers.Mnemonic.fromPhrase(phrase).computeSeed().slice(2), 'hex');
-  const btcAcct = bip32.fromSeed(seed, NET).derivePath(BTC_PATH);
+  const btcAcct = bip32.fromSeed(seed, NET).derivePath(i ? `m/84'/0'/${i}'` : BTC_PATH);
   return { evm, btcAcct };
 }
 
@@ -117,6 +118,7 @@ class Wallet {
     this.cfg.swaps ||= [];
     this.cfg.accounts ||= [];
     this.cfg.btcState ||= {};
+    this.cfg.addrBrl ||= {};
     this.cfg.prefs ||= { lockMin: 5, theme: 'dark', hide: false, etherscanKey: '' };
     if (this.cfg.btc) { this.cfg.btcState.main ||= this.cfg.btc; delete this.cfg.btc; }
     this.secrets = null; // { key, salt, seeds:[{id, phrase}] } só enquanto desbloqueada
@@ -125,6 +127,7 @@ class Wallet {
     this.providers = {};
     this.prices = { t: 0, data: {} };
     this.btcCache = {};
+    this.derived = new Map();
     this.pools = { t: 0, list: [] };
   }
 
@@ -142,9 +145,11 @@ class Wallet {
       if (meta.type === 'seed') {
         const s = seeds.get(meta.id);
         if (!s) continue;
-        const k = deriveKeys(s.phrase);
-        const solKp = solana.deriveSol(s.phrase);
-        this.accts.set(meta.id, { ...meta, evm: k.evm, evmAddress: k.evm.address, btcAcct: k.btcAcct, solKp, solAddress: solKp.publicKey.toBase58() });
+        const idx = meta.idx || 0;
+        const d = this._derive(meta.id, s.phrase, idx);
+        // id interno inclui o número do endereço (o endereço 1 mantém o id antigo, para não perder histórico)
+        this.accts.set(meta.id, { ...meta, id: idx ? `${meta.id}#${idx}` : meta.id, acctId: meta.id, idx,
+          evm: d.evm, evmAddress: d.evm.address, btcAcct: d.btcAcct, solKp: d.solKp, solAddress: d.solAddress });
       } else {
         this.accts.set(meta.id, { ...meta, evm: null, btcAcct: meta.zpub ? parseZpub(meta.zpub) : null, btcAddr: meta.btcAddr || null, solKp: null, solAddress: meta.solAddress || null });
       }
@@ -152,12 +157,86 @@ class Wallet {
     if (!this.accts.has(this.cfg.active)) this.cfg.active = [...this.accts.keys()][0];
   }
 
+  _derive(id, phrase, i) {
+    const k = `${id}#${i}`;
+    if (!this.derived.has(k)) {
+      const d = deriveKeys(phrase, i); const solKp = solana.deriveSol(phrase, i);
+      this.derived.set(k, { ...d, solKp, solAddress: solKp.publicKey.toBase58() });
+    }
+    return this.derived.get(k);
+  }
+
+  // carteira pelo id interno de uma operação preparada; recusa se o endereço em uso mudou
+  _byKey(key) {
+    const c = this.accts.get(String(key).split('#')[0]);
+    if (!c || c.id !== key) throw err('O endereço em uso mudou. Revise de novo.');
+    return c;
+  }
+
+  _seedOf(id) { const s = this.secrets.seeds.find((x) => x.id === id); if (!s) throw err('Esta carteira é só de visualização.'); return s; }
+  _metaOf(id) { const a = this.cfg.accounts.find((x) => x.id === (id || this.cfg.active)); if (!a) throw err('Carteira não encontrada.'); return a; }
+
+  // ----- Endereços da mesma frase -----
+  addresses(id) {
+    this._unlocked();
+    const a = this._metaOf(id);
+    if (a.type !== 'seed') return { canAdd: false, idx: 0, list: [] };
+    const s = this._seedOf(a.id);
+    a.addrs ||= [{ i: 0 }];
+    const list = a.addrs.map((x) => {
+      const d = this._derive(a.id, s.phrase, x.i);
+      const key = x.i ? `${a.id}#${x.i}` : a.id;
+      return { i: x.i, name: x.name || '', hidden: !!x.hidden, evm: d.evm.address, sol: d.solAddress,
+        btc: btcAddressOf(d.btcAcct, 0, Math.max(0, this._bstate(key).lastUsed[0] + 1)), brl: this.cfg.addrBrl[key] ?? null };
+    });
+    return { canAdd: a.addrs.length < 50, idx: a.idx || 0, list };
+  }
+
+  newAddress(id) {
+    this._unlocked();
+    const a = this._metaOf(id);
+    if (a.type !== 'seed') throw err('Carteiras só de visualização não geram endereços.');
+    a.addrs ||= [{ i: 0 }];
+    if (a.addrs.length >= 50) throw err('Limite de 50 endereços por carteira.');
+    const i = Math.max(...a.addrs.map((x) => x.i)) + 1;
+    a.addrs.push({ i }); a.idx = i; this.prepared.clear();
+    this._save(); this._load();
+    return this.addresses(a.id);
+  }
+
+  useAddress(i, id) {
+    this._unlocked();
+    const a = this._metaOf(id);
+    i = Number(i);
+    if (a.type !== 'seed' || !(a.addrs || [{ i: 0 }]).some((x) => x.i === i)) throw err('Endereço não encontrado.');
+    a.idx = i; (a.addrs.find((x) => x.i === i) || {}).hidden = false;
+    this.cfg.active = a.id; this.prepared.clear();
+    this._save(); this._load();
+    return this.status();
+  }
+
+  nameAddress(i, name, id) {
+    const a = this._metaOf(id); const x = (a.addrs || []).find((y) => y.i === Number(i));
+    if (!x) throw err('Endereço não encontrado.');
+    x.name = String(name || '').trim().slice(0, 24);
+    this._save(); return this.addresses(a.id);
+  }
+
+  hideAddress(i, hidden, id) {
+    const a = this._metaOf(id); const x = (a.addrs || []).find((y) => y.i === Number(i));
+    if (!x) throw err('Endereço não encontrado.');
+    if (hidden && (a.idx || 0) === x.i) throw err('Esse é o endereço em uso. Troque para outro antes de ocultar.');
+    x.hidden = !!hidden;
+    this._save(); return this.addresses(a.id);
+  }
+
   _ctx() { this._unlocked(); const c = this.accts.get(this.cfg.active); if (!c) throw err('Nenhuma carteira selecionada.'); return c; }
   _signer() { const c = this._ctx(); if (c.type !== 'seed') throw err('Esta carteira é só de visualização: não dá para enviar nem trocar.'); return c; }
   _bstate(id) { return (this.cfg.btcState[id] ||= { lastUsed: [-1, -1], fullScan: false }); }
 
   accountsPublic() {
-    return this.cfg.accounts.map((a) => ({ id: a.id, name: a.name, type: a.type, evmAddress: a.evmAddress || null,
+    return this.cfg.accounts.map((a) => ({ id: a.id, name: a.name, type: a.type, evmAddress: a.evmAddress || null, idx: a.idx || 0,
+      addrName: ((a.addrs || []).find((x) => x.i === (a.idx || 0)) || {}).name || '',
       btc: a.type === 'seed' ? 'seed' : a.zpub ? 'zpub' : a.btcAddr ? 'addr' : null }));
   }
 
@@ -239,7 +318,7 @@ class Wallet {
     return this.status();
   }
 
-  lock() { if (this.secrets) this.secrets.key.fill(0); this.secrets = null; this.accts.clear(); this.prepared.clear(); this.btcCache = {}; }
+  lock() { if (this.secrets) this.secrets.key.fill(0); this.secrets = null; this.accts.clear(); this.prepared.clear(); this.btcCache = {}; this.derived.clear(); }
 
   addSeedAccount(phrase, name, imported) {
     this._unlocked();
@@ -275,7 +354,7 @@ class Wallet {
     decryptSeed(this._read(this.vaultFile), password);
     if (a.type === 'seed') { this.secrets.seeds = this.secrets.seeds.filter((s) => s.id !== id); this._saveVault(); }
     this.cfg.accounts = this.cfg.accounts.filter((x) => x.id !== id);
-    delete this.cfg.btcState[id];
+    for (const k of Object.keys(this.cfg.btcState)) if (k === id || k.startsWith(id + '#')) delete this.cfg.btcState[k];
     if (this.cfg.active === id) this.cfg.active = this.cfg.accounts[0].id;
     this._save(); this._load();
     return this.status();
@@ -453,7 +532,7 @@ class Wallet {
   }
 
   _signBtc(p) {
-    const ctx = this.accts.get(p.acct);
+    const ctx = this._byKey(p.acct);
     if (!ctx || ctx.type !== 'seed') throw err('Conta sem chave para assinar.');
     const acct = ctx.btcAcct;
     const psbt = new bitcoin.Psbt({ network: NET });
@@ -558,6 +637,7 @@ class Wallet {
           brl: p ? num * p.brl : null, ch: p ? p.ch : null });
       }
     });
+    if (!errors.length && ctx.type === 'seed') { this.cfg.addrBrl[ctx.id] = assets.reduce((t, x) => t + (x.brl || 0), 0); this._save(); }
     return { assets, errors, nets, evmAddress: ctx.evmAddress || null, btcAddress: this.btcReceiveAddress(ctx), solAddress: ctx.solAddress || null, prices: pr, watch: ctx.type === 'watch' };
   }
 
@@ -643,7 +723,7 @@ class Wallet {
     if (!p) throw err('Expirou. Revise de novo.');
     this.prepared.delete(id);
     if (Date.now() - p.t > 4 * 60 * 1000) throw err('Expirou (taxas e cotações mudam). Revise de novo.');
-    if (p.acct !== this.cfg.active) throw err('A carteira ativa mudou. Revise de novo.');
+    if (p.acct !== this._ctx().id) throw err('A carteira ativa mudou. Revise de novo.');
     let hash;
     if (p.net === 'bitcoin') hash = await this._sendBtc(p);
     else if (p.net === 'solana') hash = await this._sendSol(p);
@@ -730,8 +810,19 @@ class Wallet {
   // Endereços que podem receber saques do robô DCA (todas as carteiras, inclusive só de visualização)
   dcaDestinations() {
     this._unlocked();
-    return [...this.accts.values()].map((c) => ({ acct: c.id, name: c.name, type: c.type, evm: c.evmAddress || null, sol: c.solAddress || null,
-      btc: c.btcAddr || (c.btcAcct ? btcAddressOf(c.btcAcct, 0, Math.max(0, this._bstate(c.id).lastUsed[0] + 1)) : null) }));
+    const out = [];
+    for (const c of this.accts.values()) {
+      if (c.type !== 'seed') {
+        out.push({ acct: c.id, name: c.name, type: c.type, evm: c.evmAddress || null, sol: c.solAddress || null,
+          btc: c.btcAddr || (c.btcAcct ? btcAddressOf(c.btcAcct, 0, Math.max(0, this._bstate(c.id).lastUsed[0] + 1)) : null) });
+        continue;
+      }
+      // todos os endereços visíveis da mesma frase podem receber os saques do robô
+      for (const x of this.addresses(c.acctId).list.filter((y) => !y.hidden)) {
+        out.push({ acct: x.i ? `${c.acctId}#${x.i}` : c.acctId, name: `${c.name} · ${x.name || 'Endereço ' + (x.i + 1)}`, type: 'seed', evm: x.evm, sol: x.sol, btc: x.btc });
+      }
+    }
+    return out;
   }
 
 }

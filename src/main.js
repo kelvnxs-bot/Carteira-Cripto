@@ -148,7 +148,8 @@ app.whenReady().then(() => {
   // Só estes métodos da carteira podem ser chamados pela interface.
   const ALLOWED = ['status', 'newMnemonic', 'validMnemonic', 'create', 'unlock', 'lock', 'revealSeed', 'changePassword',
     'removeWallet', 'setPrefs', 'overview', 'history', 'prepare', 'confirm', 'btcFees', 'addToken', 'removeToken', 'listTokens',
-    'addSeedAccount', 'addWatchAccount', 'setActive', 'renameAccount', 'removeAccount', 'swapAssets', 'swapRoutes', 'swapQuote', 'swapList'];
+    'addSeedAccount', 'addWatchAccount', 'setActive', 'renameAccount', 'removeAccount', 'swapAssets', 'swapRoutes', 'swapQuote', 'swapList',
+    'addresses', 'newAddress', 'useAddress', 'nameAddress', 'hideAddress'];
 
   ipcMain.handle('wallet', async (_e, method, args) => {
     if (!ALLOWED.includes(method)) return { ok: false, error: 'Ação não permitida.' };

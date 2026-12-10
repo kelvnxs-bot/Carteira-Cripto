@@ -9,9 +9,9 @@ const { SOL } = require('./networks');
 const PRIORITY_MICROLAMPORTS = 20000; // taxa de prioridade pequena (frações de centavo)
 const ATA_RENT = 2039280; // lamports para criar a conta de token do destinatário, quando ele ainda não tem
 
-function deriveSol(phrase) {
+function deriveSol(phrase, i = 0) {
   const seed = ethers.Mnemonic.fromPhrase(phrase).computeSeed().slice(2);
-  return Keypair.fromSeed(derivePath(SOL.path, seed).key);
+  return Keypair.fromSeed(derivePath(i ? `m/44'/501'/${i}'/0'` : SOL.path, seed).key);
 }
 
 function parseSolAddress(s, err) {
@@ -106,7 +106,7 @@ function install(Wallet, h) {
 
   // Assina e envia (chamado pelo confirm). Para a Jupiter, a transação já vem montada.
   P._sendSol = async function (p) {
-    const ctx = this.accts.get(p.acct);
+    const ctx = this._byKey(p.acct);
     if (!ctx?.solKp) throw err('Conta sem chave Solana.');
     return this._sol(async (c) => {
       if (p.kind === 'swap-jup') {

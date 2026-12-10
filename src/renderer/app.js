@@ -21,6 +21,7 @@ const amt = (str, sym) => Number(str).toLocaleString('pt-BR', { maximumFractionD
 const hide = (v) => (S.st?.prefs?.hide ? '••••' : v);
 const short = (a) => (a ? a.slice(0, 8) + '…' + a.slice(-6) : '');
 const icon = (sym) => IC[sym] || 'ti-coin';
+const addrLabel = (a) => (a?.addrName || `Endereço ${(a?.idx || 0) + 1}`);
 const cur = () => S.st?.accounts?.find((a) => a.id === S.st.active);
 const isWatch = () => cur()?.type === 'watch';
 const price = (sym) => S.data?.prices?.[sym]?.brl;
@@ -81,7 +82,7 @@ function shell(inner) {
   const a = cur();
   return `<div class="app"><aside class="side"><div class="brand"><i class="ti ti-wallet" style="font-size:20px"></i>Carteira</div>${nav}
     <button class="nav lockb" data-act="lock"><i class="ti ti-lock"></i>Bloquear</button></aside>
-  <main class="main"><div class="top"><button class="acc gl" data-act="accounts" style="cursor:pointer;border:1px solid var(--line)"><i class="ti ${a?.type === 'watch' ? 'ti-eye' : 'ti-key'}" style="font-size:16px"></i><span>${esc(a?.name || 'Carteira')}</span>${a?.type === 'watch' ? '<span class="tag">Só ver</span>' : ''}<i class="ti ti-chevron-down mut"></i></button>
+  <main class="main"><div class="top"><button class="acc" data-act="accounts"><span class="ic"><i class="ti ${a?.type === 'watch' ? 'ti-eye' : 'ti-wallet'}"></i></span><span style="text-align:left"><span class="an">${esc(a?.name || 'Carteira')} <i class="ti ti-chevron-down mut"></i></span><span class="sm mut">${a?.type === 'watch' ? 'Só visualização' : `${esc(addrLabel(a))} · ${esc(short(S.st.evmAddress || S.st.solAddress || ''))}`}</span></span></button>
     <button class="btn sp" data-act="theme" aria-label="Trocar tema"><i class="ti ${S.st.prefs.theme === 'light' ? 'ti-moon' : 'ti-sun'}"></i></button>
     <button class="btn" data-act="lock" aria-label="Bloquear"><i class="ti ti-lock"></i></button></div>
     ${S.update ? `<div class="card gl" style="display:flex;align-items:center;gap:10px;padding:10px 14px"><i class="ti ti-download"></i><span>Nova versão ${esc(S.update.version)} disponível</span><button class="btn pri sp" data-act="open" data-url="${esc(S.update.url)}">Baixar</button><button class="btn" data-act="upd-hide" aria-label="Fechar"><i class="ti ti-x"></i></button></div>` : ''}
@@ -92,6 +93,23 @@ function shell(inner) {
 const watchNotice = (what) => `<div class="card gl" style="text-align:center"><i class="ti ti-eye" style="font-size:28px" aria-hidden="true"></i><p style="margin:8px 0 4px">Carteira só de visualização</p>
   <p class="sm mut" style="margin:0 0 12px">“${esc(cur()?.name)}” serve só para acompanhar saldos. Para ${what}, troque para uma carteira com frase.</p><button class="btn" data-act="accounts">Trocar de carteira</button></div>`;
 
+const brlShort = (n) => (n >= 10000 ? 'R$ ' + (n / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mil' : brl(n));
+
+// Mini gráfico do saldo: guarda um ponto por hora neste computador (7 dias), só com saldos reais
+function spark(tot, good) {
+  const key = 'spk:' + (cur()?.id || '') + ':' + (cur()?.idx || 0);
+  let arr = [];
+  try { arr = JSON.parse(localStorage.getItem(key) || '[]'); } catch { arr = []; }
+  const now = Date.now();
+  if (good && tot >= 0 && (!arr.length || now - arr[arr.length - 1][0] > 3600e3)) {
+    arr.push([now, tot]); arr = arr.filter((x) => now - x[0] < 7 * 864e5).slice(-168);
+    try { localStorage.setItem(key, JSON.stringify(arr)); } catch { /* sem armazenamento */ }
+  } else if (good && arr.length) arr[arr.length - 1][1] = tot;
+  if (arr.length < 3) return '';
+  const v = arr.map((x) => x[1]); const lo = Math.min(...v), hi = Math.max(...v), r = hi - lo || 1;
+  return v.map((y, i) => `${((i / (v.length - 1)) * 300).toFixed(1)},${(36 - ((y - lo) / r) * 32).toFixed(1)}`).join(' ');
+}
+
 // ---------- Início ----------
 function home() {
   const d = S.data;
@@ -100,9 +118,14 @@ function home() {
   const tot = vis.reduce((s, a) => s + (a.brl || 0), 0);
   const prev = vis.reduce((s, a) => s + (a.brl && a.ch != null ? a.brl / (1 + a.ch / 100) : a.brl || 0), 0);
   const ch = prev > 0 ? ((tot - prev) / prev) * 100 : 0;
-  const btcA = vis.filter((a) => a.net === 'bitcoin');
-  const evm = vis.filter((a) => a.net !== 'bitcoin');
+  const sum = (f) => vis.filter(f).reduce((s, a) => s + (a.brl || 0), 0);
+  const groups = [
+    d.nets.includes('bitcoin') && ['Bitcoin', '--btc', sum((a) => a.net === 'bitcoin')],
+    d.evmAddress && ['EVM', '--evm', sum((a) => a.net !== 'bitcoin' && a.net !== 'solana')],
+    d.solAddress && ['Solana', '--hw', sum((a) => a.net === 'solana')],
+  ].filter(Boolean);
   const nets = ['all', ...NETS.map((n) => n[0]).filter((n) => vis.some((a) => a.net === n))];
+  const pts = spark(tot, d.errors.length === 0);
   if (!nets.includes(S.homeNet)) S.homeNet = 'all';
   const rows = vis.filter((a) => S.homeNet === 'all' || a.net === S.homeNet).sort((a, b) => (b.brl || 0) - (a.brl || 0));
   const acts = d.watch ? [['recv', 'ti-arrow-down-left', 'Receber'], ['hist', 'ti-history', 'Histórico']]
@@ -111,11 +134,11 @@ function home() {
     <div style="display:flex;gap:6px"><button class="btn" style="height:26px;padding:0 8px" data-act="refresh" aria-label="Atualizar"><i class="ti ti-refresh ${S.loading ? 'spin' : ''}"></i></button>
     <button class="btn" style="height:26px;padding:0 8px" data-act="hide" aria-label="Ocultar saldo"><i class="ti ${S.st.prefs.hide ? 'ti-eye-off' : 'ti-eye'}"></i></button></div></div>
     <div class="tot">${hide(brl(tot))}</div><div class="sm" style="color:${ch >= 0 ? 'var(--up)' : 'var(--down)'}">${ch >= 0 ? '+' : ''}${ch.toFixed(2).replace('.', ',')}% em 24h</div>
-    <div class="mini">${d.nets.includes('bitcoin') ? `<div class="mc" style="background:rgba(var(--btc),.09);border:1px solid rgba(var(--btc),.2)"><div class="sm mut">Bitcoin</div><div style="font-weight:600">${hide(amt(btcA.reduce((s, a) => s + a.num, 0), 'BTC') + ' BTC')}</div><div class="sm mut">${hide(brl(btcA.reduce((s, a) => s + (a.brl || 0), 0)))}</div></div>` : ''}
-    ${d.evmAddress || d.solAddress ? `<div class="mc" style="background:rgba(var(--evm),.09);border:1px solid rgba(var(--evm),.2)"><div class="sm mut">${d.solAddress && d.evmAddress ? 'EVM + Solana' : d.solAddress ? 'Solana' : 'Redes EVM'}</div><div style="font-weight:600">${hide(brl(evm.reduce((s, a) => s + (a.brl || 0), 0)))}</div><div class="sm mut">${new Set(evm.map((a) => a.net)).size} redes com saldo</div></div>` : ''}</div>
+    ${pts && !S.st.prefs.hide ? `<svg class="spk" viewBox="0 0 300 40" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts}"/></svg>` : ''}
+    <div class="mini" style="grid-template-columns:repeat(${groups.length || 1},minmax(0,1fr))">${groups.map(([t, c, v]) => `<div class="mc" style="background:rgba(var(${c}),.09)"><div class="sm mut">${t}</div><div style="font-weight:500">${hide(brlShort(v))}</div></div>`).join('')}</div>
     <div class="acts">${acts.map(([v, i, t]) => `<button class="btn" data-v="${v}"><i class="ti ${i}"></i>${t}</button>`).join('')}</div></section>
   ${d.errors.length ? `<p class="warn" style="margin:10px 2px 0"><i class="ti ti-wifi-off"></i> Não consegui atualizar: ${d.errors.map((n) => NETN[n]).join(', ')}. <a href="#" data-act="refresh" style="color:inherit">Tentar de novo</a></p>` : ''}
-  ${vis.length ? `<div class="chips">${nets.map((n) => `<button class="chip ${S.homeNet === n ? 'on' : ''}" data-hnet="${n}">${n === 'all' ? 'Todas' : NETN[n]}</button>`).join('')}</div>
+  ${vis.length ? `<div class="lh"><span style="font-weight:500">Ativos</span><select class="chip on2" id="hnet" aria-label="Filtrar por rede">${nets.map((n) => `<option value="${n}" ${S.homeNet === n ? 'selected' : ''}>${n === 'all' ? 'Todas as redes' : NETN[n]}</option>`).join('')}</select></div>
   <div class="list gl">${rows.map((a) => `<div class="row"><div class="ic"><i class="ti ${icon(a.sym)}"></i></div><div><div style="font-weight:500">${esc(a.sym)}</div><div class="sm mut">${esc(a.netName)}</div></div>
     <div class="r"><div>${hide(amt(a.amount, a.sym))}</div><div class="sm mut">${hide(brl(a.brl))}</div></div></div>`).join('')}</div>`
   : d.errors.length && d.errors.length === d.nets.length ? `<div class="card gl" style="margin-top:16px;text-align:center"><i class="ti ti-wifi-off" style="font-size:28px" aria-hidden="true"></i><p style="margin:8px 0 4px">Não consegui carregar os saldos</p><p class="sm mut" style="margin:0 0 12px">Verifique a internet. Seus fundos continuam seguros na blockchain.</p><button class="btn pri" data-act="refresh">Tentar de novo</button></div>`
@@ -464,9 +487,32 @@ function pwDlg(title, body, act, extra = '', id = '') {
 }
 
 function accountsDlg() {
-  return `<div class="ov"><div class="dlg gl" style="text-align:left"><h2>Carteiras</h2>
-  ${S.st.accounts.map((x) => `<button class="nav ${x.id === S.st.active ? 'on' : ''}" data-act="acc-use" data-id="${esc(x.id)}"><i class="ti ${x.type === 'watch' ? 'ti-eye' : 'ti-key'}"></i><span style="flex:1">${esc(x.name)}</span>${x.type === 'watch' ? '<span class="tag">Só ver</span>' : ''}${x.id === S.st.active ? '<i class="ti ti-check"></i>' : ''}</button>`).join('')}
-  <div style="border-top:1px solid var(--line);margin:10px 0 0;padding-top:10px"><button class="btn" data-act="add-start" style="width:100%"><i class="ti ti-plus"></i>Adicionar carteira</button></div></div></div>`;
+  const A = S.addrs;
+  const shown = A ? A.list.filter((x) => !x.hidden || S.showHidden) : [];
+  const nHidden = A ? A.list.filter((x) => x.hidden).length : 0;
+  const addr = A && A.list.length ? `<div class="sec"><div style="display:flex;justify-content:space-between;align-items:center"><span style="font-weight:500">Endereços desta carteira</span><button class="btn ico" data-act="close" aria-label="Fechar"><i class="ti ti-x"></i></button></div>
+    <p class="sm mut" style="margin:2px 0 10px">Todos saem da mesma frase secreta. Trocar não move dinheiro.</p>
+    ${shown.map((x) => `<div class="ad ${x.i === A.idx ? 'on' : ''}"><button class="adb" data-act="addr-use" data-i="${x.i}"><span class="ic">${x.i + 1}</span><span style="flex:1;text-align:left;min-width:0"><span style="display:block;font-weight:500">${esc(x.name || 'Endereço ' + (x.i + 1))}${x.hidden ? ' <span class="tag">Oculto</span>' : ''}</span><span class="sm mut ell">${esc(short(x.evm))} · ${esc(short(x.btc))} · ${esc(short(x.sol))}</span></span>
+      <span class="r sm">${x.brl != null ? hide(brlShort(x.brl)) : '<span class="mut">—</span>'}${x.i === A.idx ? '<span style="display:block;color:var(--up)"><i class="ti ti-check"></i> em uso</span>' : ''}</span></button>
+      <span class="adx"><button class="btn ico" data-act="addr-name" data-i="${x.i}" aria-label="Dar nome"><i class="ti ti-pencil"></i></button>${x.i !== A.idx ? `<button class="btn ico" data-act="addr-hide" data-i="${x.i}" data-h="${x.hidden ? '' : '1'}" aria-label="${x.hidden ? 'Mostrar' : 'Ocultar'}"><i class="ti ${x.hidden ? 'ti-eye' : 'ti-eye-off'}"></i></button>` : ''}</span></div>`).join('')}
+    <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">${A.canAdd ? '<button class="btn" data-act="addr-new"><i class="ti ti-plus"></i>Novo endereço</button>' : ''}${nHidden ? `<button class="btn" data-act="addr-showh">${S.showHidden ? 'Esconder ocultos' : `Ver ocultos (${nHidden})`}</button>` : ''}</div></div>` : '';
+  const many = S.st.accounts.length > 1 || !addr;
+  return `<div class="ov"><div class="dlg gl" style="text-align:left">${addr}
+  ${many ? `<div class="sec">${addr ? '<span style="font-weight:500">Outras carteiras</span>' : '<h2>Carteiras</h2>'}
+  ${S.st.accounts.map((x) => `<button class="nav ${x.id === S.st.active ? 'on' : ''}" data-act="acc-use" data-id="${esc(x.id)}"><i class="ti ${x.type === 'watch' ? 'ti-eye' : 'ti-wallet'}"></i><span style="flex:1">${esc(x.name)}</span>${x.type === 'watch' ? '<span class="tag">Só ver</span>' : ''}${x.id === S.st.active ? '<i class="ti ti-check"></i>' : ''}</button>`).join('')}</div>` : ''}
+  <button class="btn" data-act="add-start" style="width:100%;margin-top:10px"><i class="ti ti-plus"></i>Adicionar carteira</button></div></div>`;
+}
+
+async function openAccounts() {
+  S.addrs = null;
+  if (cur()?.type === 'seed') { try { S.addrs = await call('addresses'); } catch { S.addrs = null; } }
+  S.ov = accountsDlg(); draw();
+}
+
+async function addrChanged(st, keep) {
+  S.st = st;
+  Object.assign(S, { data: null, hist: null, recv: null, recvNet: null, send: blankSend(), swap: blankSwap(), swaps: null, homeNet: 'all' });
+  S.addrs = await call('addresses'); S.ov = keep ? accountsDlg() : ''; draw(); refresh();
 }
 
 function addDlg() {
@@ -689,7 +735,18 @@ const actions = {
   refresh: () => refresh(),
   hide: () => setPref({ hide: !S.st.prefs.hide }),
   theme: () => setPref({ theme: S.st.prefs.theme === 'light' ? 'dark' : 'light' }),
-  accounts: () => { S.ov = accountsDlg(); draw(); },
+  accounts: () => openAccounts(),
+  'addr-use': async (el) => { const i = Number(el.dataset.i); if (S.addrs && i === S.addrs.idx) { S.ov = ''; return draw(); } addrChanged(await call('useAddress', i)); },
+  'addr-new': async () => { await call('newAddress'); addrChanged(await call('status'), true); },
+  'addr-showh': () => { S.showHidden = !S.showHidden; S.ov = accountsDlg(); draw(); },
+  'addr-hide': async (el) => { try { S.addrs = await call('hideAddress', Number(el.dataset.i), !!el.dataset.h); } catch { return; } S.ov = accountsDlg(); draw(); },
+  'addr-name': (el) => {
+    const x = S.addrs.list.find((y) => y.i === Number(el.dataset.i));
+    S.ov = `<div class="ov"><div class="dlg gl"><h2>Nome do endereço ${x.i + 1}</h2><div class="f"><label for="anm">Nome</label><input class="in" id="anm" maxlength="24" value="${esc(x.name)}" placeholder="Trabalho"></div>
+      <div style="display:flex;gap:8px"><button class="btn" data-act="accounts" style="flex:1">Voltar</button><button class="btn pri" data-act="addr-name-save" data-i="${x.i}" style="flex:1">Salvar</button></div></div></div>`;
+    draw(); $('anm')?.focus();
+  },
+  'addr-name-save': async (el) => { await call('nameAddress', Number(el.dataset.i), $('anm').value); S.st = await call('status'); openAccounts(); },
   'acc-use': (el) => { if (el.dataset.id === S.st.active) { S.ov = ''; return draw(); } switchTo(el.dataset.id); },
   'acc-ren': (el) => {
     const x = S.st.accounts.find((a) => a.id === el.dataset.id);
@@ -899,6 +956,7 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const id = e.target.id;
+  if (id === 'hnet') { S.homeNet = e.target.value; return draw(); }
   if (id === 'as') { S.send.i = +e.target.value; S.send.amt = ''; S.send.max = false; S.send.err = ''; draw(); }
   if (id === 'lockMin') setPref({ lockMin: +e.target.value });
   if (id === 'd_asset') { dcaReadForm(); S.dca.form.asset = e.target.value; S.dca.form.destAcct = null; draw(); }
